@@ -24,6 +24,7 @@ const DEFAULT_SLING_TOKEN = "dd3567a72a234de8bd29e12b77f83e6a";
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('📊 Sling Зарплата')
+    .addItem('🔄 Ручна тригерація бібліотеки (Оновити все)', 'manualTriggerLibrary')
     .addItem('⚡ Оновити все зараз (Sling + Пошта)', 'syncAllPeriods')
     .addItem('📌 Оновити поточний аркуш', 'syncActiveSheet')
     .addSeparator()
@@ -38,6 +39,27 @@ function onOpen() {
     .addSeparator()
     .addItem('❓ Інструкція та правила аудиту', 'showHelp')
     .addToUi();
+}
+
+/**
+ * Ручна тригерація центральної бібліотеки та оновлення всіх даних
+ */
+function manualTriggerLibrary() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  ss.toast('⏳ Ручна тригерація бібліотеки: завантажуємо розклад зі Sling та перевіряємо пошту...', 'Бібліотека SlingPayroll', 10);
+  try {
+    // Очищаємо кеш, щоб отримати найсвіжіші дані
+    try {
+      CacheService.getScriptCache().removeAll(['SLING_ENGINE_CODE', 'SLING_CACHE']);
+    } catch (e) {}
+
+    // Виконуємо повну синхронізацію
+    syncAllPeriods();
+
+    ss.toast('✅ Бібліотеку успішно тригернуто! Усі 3 періоди та звірку оновлено.', 'Готово', 5);
+  } catch (err) {
+    SpreadsheetApp.getUi().alert('❌ Помилка тригерації бібліотеки: ' + err.message);
+  }
 }
 
 /**

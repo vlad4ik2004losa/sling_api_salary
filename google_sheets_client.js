@@ -18,6 +18,13 @@ function onOpen() {
   SlingPayroll.onOpen();
 }
 
+/**
+ * Ручна тригерація центральної бібліотеки
+ */
+function manualTriggerLibrary() {
+  SlingPayroll.manualTriggerLibrary();
+}
+
 function syncAllPeriods() {
   SlingPayroll.syncAllPeriods();
 }
