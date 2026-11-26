@@ -43,12 +43,17 @@ function onOpen() {
 /**
  * Автоматичний пошук офіційного листа розрахунку заробітної плати у Gmail
  */
-function fetchLatestPayrollFromGmail() {
+function fetchLatestPayrollFromGmail(userName, userEmail) {
   try {
-    // Шукаємо листи зі словами про зарплату
-    const query = '("Ваша з/п за поточний період" OR "Ваша з/п" OR "Прошу відповісти на цей лист, чи все Ок")';
+    const query = '("Ваша з/п за поточний період" OR "Ваша з/п" OR "Прошу відповісти на цей лист")';
     const threads = GmailApp.search(query, 0, 5);
     if (!threads || threads.length === 0) return null;
+
+    // Ключові слова для пошуку рядка конкретного співробітника
+    const nameParts = (userName || '').toLowerCase().split(/\s+/).filter(p => p.length > 2);
+    if (userEmail && userEmail.includes('@')) {
+      nameParts.push(userEmail.split('@')[0].toLowerCase());
+    }
 
     for (let t = 0; t < threads.length; t++) {
       const messages = threads[t].getMessages();
@@ -56,55 +61,55 @@ function fetchLatestPayrollFromGmail() {
         const msg = messages[m];
         const body = msg.getPlainBody() || '';
         const html = msg.getBody() || '';
-        const fullText = (body + " " + html.replace(/<[^>]+>/g, ' ')).replace(/&nbsp;/g, ' ');
+        const rawContent = (body + "\n" + html.replace(/<tr[^>]*>/gi, '\n').replace(/<[^>]+>/g, ' '))
+          .replace(/&nbsp;/g, ' ');
 
-        // 1. Шукаємо загальну суму: "склала $1519.34" або подібне
-        let total = null;
-        const totalMatch = fullText.match(/склала\s*\$?([0-9\s]+[.,][0-9]{2})/i) ||
-                           fullText.match(/Total[^\d]*\$?([0-9\s]+[.,][0-9]{2})/i);
-        if (totalMatch) {
-          total = parseFloat(totalMatch[1].replace(/\s/g, '').replace(',', '.'));
-        }
+        const lines = rawContent.split('\n');
+        for (let l = 0; l < lines.length; l++) {
+          const line = lines[l].trim();
+          const lineLower = line.toLowerCase();
 
-        // 2. Шукаємо табличний блок чисел
-        // Зазвичай у рядку співробітника:
-        // [Ім'я] [Позиція] [144] [950] [6,597] [153,500] [1012,7] [0,0] [32,0] [316,7] [0,0] [20,0] [1519,34]
-        let baseSalary = null;
-        let hours1x = null;
-        let hours15x = null;
-        let bonusPct = null;
+          // Перевіряємо, чи рядок стосується саме нашого співробітника
+          const matchesEmployee = nameParts.length === 0 || nameParts.some(np => lineLower.includes(np));
+          if (matchesEmployee && line.includes('144')) {
+            const tokens = line.split(/\s+/).filter(t => t.length > 0);
+            const idx144 = tokens.indexOf('144');
+            if (idx144 !== -1 && idx144 + 6 < tokens.length) {
+              const baseSalary = parseFloat(tokens[idx144 + 1].replace(',', '.'));
+              const hours1x = parseFloat(tokens[idx144 + 3].replace(',', '.'));
+              const hours15x = parseFloat(tokens[idx144 + 6].replace(',', '.'));
+              let bonusPct = 20;
+              if (idx144 + 9 < tokens.length) {
+                const bVal = parseFloat(tokens[idx144 + 9].replace(',', '.'));
+                if (!isNaN(bVal) && bVal > 0) bonusPct = bVal;
+              }
+              const total = parseFloat(tokens[tokens.length - 1].replace('$', '').replace(',', '.'));
 
-        const numMatches = fullText.match(/\b\d+([.,]\d+)?\b/g);
-        if (numMatches && numMatches.length >= 5) {
-          const idx144 = numMatches.indexOf('144');
-          if (idx144 !== -1 && idx144 + 4 < numMatches.length) {
-            baseSalary = parseFloat(numMatches[idx144 + 1].replace(',', '.'));
-            // Після погодинної ставки йдуть години 1.0x (наприклад 153.500)
-            hours1x = parseFloat(numMatches[idx144 + 3].replace(',', '.'));
+              if (!isNaN(total) && total > 0) {
+                return {
+                  total: total,
+                  baseSalary: !isNaN(baseSalary) ? baseSalary : 950,
+                  hours1x: !isNaN(hours1x) ? hours1x : null,
+                  hours15x: !isNaN(hours15x) ? hours15x : 0,
+                  bonusPct: bonusPct,
+                  subject: msg.getSubject(),
+                  date: msg.getDate()
+                };
+              }
+            }
           }
         }
 
-        // Шукаємо додаткові години 1.5x (Additional x1,5)
-        const otMatch = fullText.match(/(?:Additional\s*x1[,.]5|допки\s*1[,.]5)[^\d]*(\d+([.,]\d+)?)/i);
-        if (otMatch) {
-          hours15x = parseFloat(otMatch[1].replace(',', '.'));
-        }
-
-        // Шукаємо бонус %
-        const bonusMatch = fullText.match(/Bonus[^\d]*(\d+([.,]\d+)?)\s*%/i) ||
-                           fullText.match(/(\d+([.,]\d+)?)\s*%\s*(?:Bonus|бонус)/i) ||
-                           fullText.match(/\b(20[,.]0|10[,.]0|15[,.]0)\s*%/);
-        if (bonusMatch) {
-          bonusPct = parseFloat(bonusMatch[1].replace(',', '.'));
-        }
-
-        if (total !== null || hours1x !== null) {
+        // Fallback: шукаємо суму "склала $1519.34"
+        const totalMatch = rawContent.match(/склала\s*\$?([0-9\s]+[.,][0-9]{2})/i);
+        if (totalMatch) {
+          const total = parseFloat(totalMatch[1].replace(/\s/g, '').replace(',', '.'));
           return {
             total: total,
-            baseSalary: baseSalary,
-            hours1x: hours1x,
-            hours15x: hours15x,
-            bonusPct: bonusPct,
+            baseSalary: 950,
+            hours1x: null,
+            hours15x: null,
+            bonusPct: 20,
             subject: msg.getSubject(),
             date: msg.getDate()
           };
@@ -540,15 +545,39 @@ function classifyShift(shift, groupsMap) {
   if (shift.subject) parts.push(String(shift.subject));
   if (shift.notes) parts.push(String(shift.notes));
   if (shift.type) parts.push(String(shift.type));
-  if (shift.position) parts.push(String(shift.position));
-  if (shift.group && shift.group.id && groupsMap[String(shift.group.id)]) {
-    parts.push(groupsMap[String(shift.group.id)]);
+
+  // 1. Пошук назви позиції за ID у groupsMap (Sling зберігає назву зміни в position.id!)
+  if (shift.position) {
+    const posId = (typeof shift.position === 'object' && shift.position.id) ? String(shift.position.id) : String(shift.position);
+    if (groupsMap && groupsMap[posId]) {
+      parts.push(groupsMap[posId]);
+    } else if (typeof shift.position === 'string') {
+      parts.push(shift.position);
+    }
+  }
+
+  // 2. Пошук назви групи за ID
+  if (shift.group) {
+    const grpId = (typeof shift.group === 'object' && shift.group.id) ? String(shift.group.id) : String(shift.group);
+    if (groupsMap && groupsMap[grpId]) {
+      parts.push(groupsMap[grpId]);
+    } else if (typeof shift.group === 'string') {
+      parts.push(shift.group);
+    }
+  }
+
+  // 3. Пошук локації за ID
+  if (shift.location) {
+    const locId = (typeof shift.location === 'object' && shift.location.id) ? String(shift.location.id) : String(shift.location);
+    if (groupsMap && groupsMap[locId]) {
+      parts.push(groupsMap[locId]);
+    }
   }
 
   const text = parts.join(' ').toLowerCase();
 
   // 1. Понаднормова допка 1.5x
-  if (text.includes("допка 1.5") || text.includes("допка 1,5") || text.includes("overtime") || text.includes("1.5x") || text.includes("1,5x")) {
+  if (text.includes("1.5x") || text.includes("1,5x") || text.includes("допка 1.5") || text.includes("допка 1,5") || text.includes("overtime")) {
     return {
       label: "💰 Допка 1.5x",
       multi: 1.5,
@@ -558,7 +587,7 @@ function classifyShift(shift, groupsMap) {
   }
 
   // 2. Тікетна допка 1.0x
-  if (text.includes("допка 1.0") || text.includes("допка 1,0") || text.includes("допка") || text.includes("тікет") || text.includes("тикет") || text.includes("ticket")) {
+  if (text.includes("ticket") || text.includes("тікет") || text.includes("тикет") || text.includes("допка 1.0") || text.includes("допка 1,0")) {
     return {
       label: "🎫 Тікетна допка 1.0x",
       multi: 1.0,
@@ -711,7 +740,7 @@ function syncAllPeriods() {
 
     // 6. Автоматичний пошук та підтягування листа з Gmail (без жодних дій агента!)
     try {
-      const emailData = fetchLatestPayrollFromGmail();
+      const emailData = fetchLatestPayrollFromGmail(slingUserName, slingUserEmail);
       if (emailData && curSheet) {
         applyEmailDataToSheet(curSheet, emailData);
       }
