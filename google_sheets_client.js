@@ -26,12 +26,20 @@ function syncActiveSheet() {
   SlingPayroll.syncActiveSheet();
 }
 
-function promptEmailReconciliation() {
-  SlingPayroll.promptEmailReconciliation();
+function autoFetchAndReconcileGmail() {
+  SlingPayroll.autoFetchAndReconcileGmail();
 }
 
 function showManagerReplyDialog() {
   SlingPayroll.showManagerReplyDialog();
+}
+
+function setupAutoSyncTrigger() {
+  SlingPayroll.setupAutoSyncTrigger();
+}
+
+function promptEmailReconciliation() {
+  SlingPayroll.promptEmailReconciliation();
 }
 
 function promptSalaryConfig() {

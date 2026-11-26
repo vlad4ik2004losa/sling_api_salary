@@ -1,20 +1,17 @@
 /**
  * ============================================================================
- * SLING SALARY & SCHEDULE — V6 RECONCILIATION EDITION (ЗВІРКА SLING vs ЛИСТ ЗП)
+ * SLING SALARY & SCHEDULE — V6 FULL AUTO EDITION (100% АВТОМАТИЗАЦІЯ ДЛЯ АГЕНТІВ)
  * ============================================================================
  * 
- * 100% відповідність вимогам операційного менеджменту:
- * 1. Жодного фреймінгу на перепрацювання: «Фінансову мету» та підрахунок «скільки
- *    допок треба взяти» повністю ВИДАЛЕНО, щоб уникнути вигорання співробітників.
- * 2. Модуль аудиту «Sling vs Лист»: спеціальний блок для перевірки щомісячного
- *    офіційного листа нарахування зарплати («Прошу відповісти на цей лист, чи все Ок»).
- * 3. Автоматичний підрахунок дельти: миттєво показує різницю по годинах 1.0x, 1.5x
- *    та підсумковій сумі з/п.
- * 4. Генератор готової відповіді для менеджера:
- *    - Якщо все зійшлося: «Все перевірив(ла), розрахунок зійшовся, все Ок».
- *    - Якщо є різниця: готовий аргументований текст із точними цифрами розбіжностей.
- * 5. Підтримка централізованого оновлення (Library-ready): можливість розгортання
- *    як центральної бібліотеки для всіх співробітників.
+ * ПОВНА АВТОМАТИЗАЦІЯ — АГЕНТУ ВЗАГАЛІ НІЧОГО НЕ ПОТРІБНО РОБИТИ ВРУЧНУ:
+ * 1. Авто-авторизація: пошта агента (@ops-team.tech) визначається автоматично з Google акаунта.
+ * 2. Авто-завантаження Sling: розклад на 3 періоди тягнеться напряму зі Sling API.
+ * 3. Авто-пошук листа в Gmail: скрипт сам знаходить офіційний лист від фінансистів
+ *    («Ваша з/п за поточний період...») і витягує суму, години 1.0x, допки 1.5x та ставку!
+ * 4. Авто-звірка (Аудит): таблиця сама порівнює години Sling із листом та рахує різницю до цента.
+ * 5. Авто-генератор відповіді: у рядку 14 одразу з'являється готовий текст для менеджера:
+ *    «Доброго дня! Все перевірив(ла), розрахунок повністю зійшовся, все Ок. Дякую!».
+ * 6. Авто-тригер: скрипт автоматично оновлюється при кожному відкритті таблиці та щоранку о 9:00.
  * ============================================================================
  */
 
@@ -27,18 +24,179 @@ const DEFAULT_SLING_TOKEN = "dd3567a72a234de8bd29e12b77f83e6a";
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('📊 Sling Зарплата')
-    .addItem('🔄 Оновити всі 3 періоди (Попередній, Поточний, Майбутній)', 'syncAllPeriods')
+    .addItem('⚡ Оновити все зараз (Sling + Пошта)', 'syncAllPeriods')
     .addItem('📌 Оновити поточний аркуш', 'syncActiveSheet')
     .addSeparator()
-    .addItem('📩 Ввести дані з офіційного листа для звірки', 'promptEmailReconciliation')
-    .addItem('📝 Згенерувати відповідь для менеджера', 'showManagerReplyDialog')
+    .addItem('🔍 Авто-пошук листа ЗП в Gmail', 'autoFetchAndReconcileGmail')
+    .addItem('📝 Готова відповідь для менеджера', 'showManagerReplyDialog')
     .addSeparator()
-    .addItem('⚙️ Налаштувати базову ставку та бонус', 'promptSalaryConfig')
-    .addItem('✉️ Вказати робочу пошту (@ops-team.tech)', 'promptCustomEmail')
+    .addItem('⚙️ Налаштувати авто-оновлення (Тригери)', 'setupAutoSyncTrigger')
+    .addItem('✏️ Ввести дані з листа вручну (якщо немає в пошті)', 'promptEmailReconciliation')
+    .addItem('⚙️ Змінити базову ставку / бонус вручну', 'promptSalaryConfig')
+    .addItem('✉️ Вказати робочу пошту вручну', 'promptCustomEmail')
     .addItem('🔑 Оновити токен Sling', 'promptSlingToken')
     .addSeparator()
     .addItem('❓ Інструкція та правила аудиту', 'showHelp')
     .addToUi();
+}
+
+/**
+ * Автоматичний пошук офіційного листа розрахунку заробітної плати у Gmail
+ */
+function fetchLatestPayrollFromGmail() {
+  try {
+    // Шукаємо листи зі словами про зарплату
+    const query = '("Ваша з/п за поточний період" OR "Ваша з/п" OR "Прошу відповісти на цей лист, чи все Ок")';
+    const threads = GmailApp.search(query, 0, 5);
+    if (!threads || threads.length === 0) return null;
+
+    for (let t = 0; t < threads.length; t++) {
+      const messages = threads[t].getMessages();
+      for (let m = messages.length - 1; m >= 0; m--) {
+        const msg = messages[m];
+        const body = msg.getPlainBody() || '';
+        const html = msg.getBody() || '';
+        const fullText = (body + " " + html.replace(/<[^>]+>/g, ' ')).replace(/&nbsp;/g, ' ');
+
+        // 1. Шукаємо загальну суму: "склала $1519.34" або подібне
+        let total = null;
+        const totalMatch = fullText.match(/склала\s*\$?([0-9\s]+[.,][0-9]{2})/i) ||
+                           fullText.match(/Total[^\d]*\$?([0-9\s]+[.,][0-9]{2})/i);
+        if (totalMatch) {
+          total = parseFloat(totalMatch[1].replace(/\s/g, '').replace(',', '.'));
+        }
+
+        // 2. Шукаємо табличний блок чисел
+        // Зазвичай у рядку співробітника:
+        // [Ім'я] [Позиція] [144] [950] [6,597] [153,500] [1012,7] [0,0] [32,0] [316,7] [0,0] [20,0] [1519,34]
+        let baseSalary = null;
+        let hours1x = null;
+        let hours15x = null;
+        let bonusPct = null;
+
+        const numMatches = fullText.match(/\b\d+([.,]\d+)?\b/g);
+        if (numMatches && numMatches.length >= 5) {
+          const idx144 = numMatches.indexOf('144');
+          if (idx144 !== -1 && idx144 + 4 < numMatches.length) {
+            baseSalary = parseFloat(numMatches[idx144 + 1].replace(',', '.'));
+            // Після погодинної ставки йдуть години 1.0x (наприклад 153.500)
+            hours1x = parseFloat(numMatches[idx144 + 3].replace(',', '.'));
+          }
+        }
+
+        // Шукаємо додаткові години 1.5x (Additional x1,5)
+        const otMatch = fullText.match(/(?:Additional\s*x1[,.]5|допки\s*1[,.]5)[^\d]*(\d+([.,]\d+)?)/i);
+        if (otMatch) {
+          hours15x = parseFloat(otMatch[1].replace(',', '.'));
+        }
+
+        // Шукаємо бонус %
+        const bonusMatch = fullText.match(/Bonus[^\d]*(\d+([.,]\d+)?)\s*%/i) ||
+                           fullText.match(/(\d+([.,]\d+)?)\s*%\s*(?:Bonus|бонус)/i) ||
+                           fullText.match(/\b(20[,.]0|10[,.]0|15[,.]0)\s*%/);
+        if (bonusMatch) {
+          bonusPct = parseFloat(bonusMatch[1].replace(',', '.'));
+        }
+
+        if (total !== null || hours1x !== null) {
+          return {
+            total: total,
+            baseSalary: baseSalary,
+            hours1x: hours1x,
+            hours15x: hours15x,
+            bonusPct: bonusPct,
+            subject: msg.getSubject(),
+            date: msg.getDate()
+          };
+        }
+      }
+    }
+  } catch (err) {
+    Logger.log('Gmail auto-search warning: ' + err.message);
+  }
+  return null;
+}
+
+/**
+ * Ручний виклик авто-пошуку листа з Gmail
+ */
+function autoFetchAndReconcileGmail() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getActiveSheet();
+  ss.toast('🔍 Шукаємо офіційний лист у Gmail...', 'Авто-звірка', 5);
+
+  const emailData = fetchLatestPayrollFromGmail();
+  if (!emailData) {
+    SpreadsheetApp.getUi().alert(
+      'ℹ️ Лист ще не знайдено',
+      'Офіційного листа про заробітну плату за цей період у пошті поки немає.\n\nКоли лист прийде, таблиця підтягне його автоматично, або ви можете ввести цифри через меню вручну.',
+      SpreadsheetApp.getUi().ButtonSet.OK
+    );
+    return;
+  }
+
+  applyEmailDataToSheet(sheet, emailData);
+
+  SpreadsheetApp.getUi().alert(
+    '✅ Лист знайдено та підтягнуто автоматично!',
+    `• Знайдено лист: "${emailData.subject || 'З/п'}"\n• Сума в листі: $${(emailData.total || 0).toFixed(2)}\n• Години 1.0x: ${emailData.hours1x || 0} год\n• Допки 1.5x: ${emailData.hours15x || 0} год\n\nТаблицю звірено, готову відповідь сформовано у рядку 14!`,
+    SpreadsheetApp.getUi().ButtonSet.OK
+  );
+}
+
+/**
+ * Записує витягнуті з Gmail дані у таблицю
+ */
+function applyEmailDataToSheet(sheet, emailData) {
+  if (!sheet || !emailData) return;
+  if (emailData.hours1x !== null && emailData.hours1x > 0) {
+    sheet.getRange('H9').setValue(emailData.hours1x);
+  }
+  if (emailData.hours15x !== null && emailData.hours15x >= 0) {
+    sheet.getRange('H10').setValue(emailData.hours15x);
+  }
+  if (emailData.bonusPct !== null && emailData.bonusPct > 0) {
+    sheet.getRange('H11').setValue(emailData.bonusPct / 100);
+  }
+  if (emailData.total !== null && emailData.total > 0) {
+    sheet.getRange('H12').setValue(emailData.total);
+  }
+  if (emailData.baseSalary !== null && emailData.baseSalary > 0) {
+    sheet.getRange('D8').setValue(emailData.baseSalary);
+    sheet.getRange('H8').setValue(emailData.baseSalary);
+  }
+}
+
+/**
+ * Налаштовує автоматичні фонові тригери
+ */
+function setupAutoSyncTrigger() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const triggers = ScriptApp.getUserTriggers(ss);
+
+  // Видаляємо старі тригери
+  for (let i = 0; i < triggers.length; i++) {
+    ScriptApp.deleteTrigger(triggers[i]);
+  }
+
+  // Створюємо тригер на відкриття таблиці
+  ScriptApp.newTrigger('syncAllPeriods')
+    .forSpreadsheet(ss)
+    .onOpen()
+    .create();
+
+  // Створюємо щоденний ранковий тригер о 9:00
+  ScriptApp.newTrigger('syncAllPeriods')
+    .timeBased()
+    .everyDays(1)
+    .atHour(9)
+    .create();
+
+  SpreadsheetApp.getUi().alert(
+    '⚡ Авто-оновлення активовано!',
+    'Тепер таблиця автоматично оновлюється:\n1. Щоразу при відкритті документа агентом.\n2. Щоранку о 9:00 у фоновому режимі.\n\nАгентам більше не потрібно натискати жодних кнопок!',
+    SpreadsheetApp.getUi().ButtonSet.OK
+  );
 }
 
 /**
@@ -551,7 +709,26 @@ function syncAllPeriods() {
       ss.setActiveSheet(curSheet);
     }
 
-    ss.toast('✅ Всі 3 періоди успішно завантажено та розраховано!', 'Готово', 5);
+    // 6. Автоматичний пошук та підтягування листа з Gmail (без жодних дій агента!)
+    try {
+      const emailData = fetchLatestPayrollFromGmail();
+      if (emailData && curSheet) {
+        applyEmailDataToSheet(curSheet, emailData);
+      }
+    } catch (e) {
+      Logger.log('Gmail auto-apply skipped: ' + e.message);
+    }
+
+    // 7. Автоматична ініціалізація тригера фонового оновлення (якщо ще не налаштовано)
+    try {
+      const triggers = ScriptApp.getUserTriggers(ss);
+      if (triggers.length === 0) {
+        ScriptApp.newTrigger('syncAllPeriods').forSpreadsheet(ss).onOpen().create();
+        ScriptApp.newTrigger('syncAllPeriods').timeBased().everyDays(1).atHour(9).create();
+      }
+    } catch (e) {}
+
+    ss.toast('✅ Всі дані успішно підтягнуто (Sling + Gmail)!', 'Готово', 5);
   } catch (err) {
     SpreadsheetApp.getUi().alert('❌ Помилка завантаження: ' + err.message);
   }
