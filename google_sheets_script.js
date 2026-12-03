@@ -395,33 +395,61 @@ function getSlingOrgId() {
 }
 
 /**
+ * Повертає системний email поточного авторизованого Google-користувача
+ */
+function getActiveSessionEmail() {
+  try {
+    const email = Session.getActiveUser().getEmail() || '';
+    return email.trim().toLowerCase();
+  } catch (e) {
+    return '';
+  }
+}
+
+/**
+ * Перевіряє, чи збігається введена пошта з поштою поточного Google-акаунта.
+ * Забороняє перегляд даних інших співробітників.
+ */
+function validateEmailMatchesLogin(targetEmail) {
+  const sessionEmail = getActiveSessionEmail();
+  const normalized = String(targetEmail || '').trim().toLowerCase();
+
+  if (sessionEmail && normalized && normalized !== sessionEmail) {
+    SpreadsheetApp.getUi().alert(
+      '🚫 Доступ заборонено',
+      `Не потрібно підглядати за колегами 😉\n\nВи авторизовані під поштою "${sessionEmail}", а намагаєтесь ввести "${normalized}".\n\nМожна переглядати лише власний розклад та зарплату.`,
+      SpreadsheetApp.getUi().ButtonSet.OK
+    );
+    return false;
+  }
+  return true;
+}
+
+/**
  * Отримує робочий email поточного користувача.
- * Пріоритет:
- * 1) Email, збережений вручну цим користувачем (UserProperties)
- * 2) Системний email Google Workspace (Session.getActiveUser)
- * 3) Fallback із властивостей документа (якщо відкрито з особистого акаунту)
+ * Якщо системний email доступний — використовує його (і не дозволяє підмінити чужим).
  */
 function getUserEmail() {
   const userProps = PropertiesService.getUserProperties();
   const docProps = PropertiesService.getDocumentProperties();
+  const sessionEmail = getActiveSessionEmail();
 
-  const savedUser = userProps.getProperty('USER_EMAIL');
-  if (savedUser && savedUser.trim() !== '') {
-    return savedUser.trim().toLowerCase();
+  if (sessionEmail) {
+    const savedUser = (userProps.getProperty('USER_EMAIL') || '').trim().toLowerCase();
+    if (savedUser && savedUser !== sessionEmail) {
+      userProps.deleteProperty('USER_EMAIL');
+    }
+    return sessionEmail;
   }
 
-  let sessionEmail = '';
-  try {
-    sessionEmail = Session.getActiveUser().getEmail() || '';
-  } catch (e) {}
-
-  if (sessionEmail && sessionEmail.trim() !== '') {
-    return sessionEmail.trim().toLowerCase();
+  const savedUser = (userProps.getProperty('USER_EMAIL') || '').trim().toLowerCase();
+  if (savedUser) {
+    return savedUser;
   }
 
-  const savedDoc = docProps.getProperty('USER_EMAIL');
-  if (savedDoc && savedDoc.trim() !== '') {
-    return savedDoc.trim().toLowerCase();
+  const savedDoc = (docProps.getProperty('USER_EMAIL') || '').trim().toLowerCase();
+  if (savedDoc) {
+    return savedDoc;
   }
 
   const ui = SpreadsheetApp.getUi();
@@ -434,6 +462,7 @@ function getUserEmail() {
   if (res.getSelectedButton() === ui.Button.OK) {
     const val = res.getResponseText().trim().toLowerCase();
     if (val) {
+      if (!validateEmailMatchesLogin(val)) return null;
       userProps.setProperty('USER_EMAIL', val);
       docProps.setProperty('USER_EMAIL', val);
       return val;
@@ -444,19 +473,15 @@ function getUserEmail() {
 }
 
 /**
- * Змінити робочу пошту вручну і одразу оновити таблицю
+ * Змінити робочу пошту вручну (із перевіркою на збіг із поточним акаунтом)
  */
 function promptCustomEmail() {
   const ui = SpreadsheetApp.getUi();
   const userProps = PropertiesService.getUserProperties();
   const docProps = PropertiesService.getDocumentProperties();
 
-  let sessionEmail = '';
-  try {
-    sessionEmail = Session.getActiveUser().getEmail() || '';
-  } catch (e) {}
-
-  const cur = userProps.getProperty('USER_EMAIL') || sessionEmail || docProps.getProperty('USER_EMAIL') || '';
+  const sessionEmail = getActiveSessionEmail();
+  const cur = sessionEmail || userProps.getProperty('USER_EMAIL') || docProps.getProperty('USER_EMAIL') || '';
 
   const res = ui.prompt(
     '✉️ Робоча пошта',
@@ -467,6 +492,9 @@ function promptCustomEmail() {
   if (res.getSelectedButton() === ui.Button.OK) {
     const val = res.getResponseText().trim().toLowerCase();
     if (val) {
+      if (!validateEmailMatchesLogin(val)) {
+        return;
+      }
       userProps.setProperty('USER_EMAIL', val);
       docProps.setProperty('USER_EMAIL', val);
       syncAllPeriods();
@@ -727,6 +755,9 @@ function syncAllPeriods() {
       if (res.getSelectedButton() === ui.Button.OK) {
         const manualEmail = res.getResponseText().trim().toLowerCase();
         if (manualEmail) {
+          if (!validateEmailMatchesLogin(manualEmail)) {
+            return;
+          }
           matchedUser = findSlingUserByEmail(orgUsers, manualEmail);
           if (matchedUser) {
             email = manualEmail;
