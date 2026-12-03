@@ -395,15 +395,68 @@ function getSlingOrgId() {
 }
 
 /**
- * Повертає системний email поточного авторизованого Google-користувача
+ * Допоміжний парсер email із рядка вигляду "Name <email@domain.com>"
+ */
+function extractEmailAddress(raw) {
+  if (!raw) return '';
+  const match = String(raw).match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+  return match ? match[0].trim().toLowerCase() : '';
+}
+
+/**
+ * Повертає системний email поточного авторизованого Google-користувача.
+ * Використовує кілька рівнів перевірки (Session.getActiveUser, Session.getEffectiveUser, Gmail),
+ * щоб коректно визначати користувача навіть усередині бібліотек та між доменами Workspace.
  */
 function getActiveSessionEmail() {
+  // 1. Активний користувач сесії
   try {
-    const email = Session.getActiveUser().getEmail() || '';
-    return email.trim().toLowerCase();
-  } catch (e) {
-    return '';
-  }
+    const active = Session.getActiveUser().getEmail() || '';
+    if (active.trim() !== '') return active.trim().toLowerCase();
+  } catch (e) {}
+
+  // 2. Користувач, під правами якого виконується скрипт (часто заповнений у бібліотеці)
+  try {
+    const effective = Session.getEffectiveUser().getEmail() || '';
+    if (effective.trim() !== '') return effective.trim().toLowerCase();
+  } catch (e) {}
+
+  // 3. Fallback через Gmail поточного користувача (відправлені листи)
+  try {
+    const sentThreads = GmailApp.search('from:me', 0, 3);
+    for (let i = 0; i < sentThreads.length; i++) {
+      const msgs = sentThreads[i].getMessages();
+      for (let j = 0; j < msgs.length; j++) {
+        const extracted = extractEmailAddress(msgs[j].getFrom());
+        if (extracted) return extracted;
+      }
+    }
+  } catch (e) {}
+
+  // 4. Fallback через аліаси Gmail
+  try {
+    const aliases = GmailApp.getAliases();
+    if (aliases && aliases.length > 0 && aliases[0]) {
+      return String(aliases[0]).trim().toLowerCase();
+    }
+  } catch (e) {}
+
+  // 5. Fallback через вхідні листи, адресовані конкретно цьому користувачу
+  try {
+    const inboxThreads = GmailApp.search('to:me', 0, 3);
+    for (let i = 0; i < inboxThreads.length; i++) {
+      const msgs = inboxThreads[i].getMessages();
+      if (msgs && msgs.length > 0) {
+        const toField = msgs[0].getTo() || '';
+        const matches = toField.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g);
+        if (matches && matches.length === 1) {
+          return matches[0].trim().toLowerCase();
+        }
+      }
+    }
+  } catch (e) {}
+
+  return '';
 }
 
 /**
@@ -947,7 +1000,7 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
   sheet.getRange('C3:D3').merge().setValue(win.label).setFontWeight('bold').setFontColor('#1E40AF');
   sheet.getRange('E3').setValue('⏱ Норма:').setFontWeight('bold').setFontColor('#475569');
   sheet.getRange('F3:G3').merge().setValue('144 год').setFontWeight('bold').setHorizontalAlignment('center');
-  sheet.getRange('H3:I3').merge().setValue('🟢 Синхронізовано зі Sling').setFontWeight('bold').setFontColor('#16A34A').setHorizontalAlignment('right');
+  sheet.getRange('H3:I3').merge().setValue('🟢 Синхронізовано зі Sling (V7.2)').setFontWeight('bold').setFontColor('#16A34A').setHorizontalAlignment('right');
   sheet.setRowHeight(2, 24);
   sheet.setRowHeight(3, 26);
 
