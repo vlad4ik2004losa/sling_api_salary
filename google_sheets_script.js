@@ -789,20 +789,29 @@ function syncAllPeriods() {
     // 5. Рендеримо 2 вкладки (Поточний та Попередній)
     renderPeriodSheet(ss, '🔄 Поточний період', windows.cur, userItems, slingUserName, slingUserEmail, groupsMap);
     renderPeriodSheet(ss, '◀️ Попередній період', windows.prev, userItems, slingUserName, slingUserEmail, groupsMap);
+    SpreadsheetApp.flush();
 
-    // Видаляємо вкладку «Майбутній період», якщо вона залишилась зі старих версій
-    try {
-      const futureSheet = ss.getSheetByName('⏩ Майбутній період');
-      if (futureSheet && ss.getSheets().length > 1) {
-        ss.deleteSheet(futureSheet);
-      }
-    } catch (e) {}
-
-    const curSheet = ss.getSheetByName('🔄 Поточний період');
-    const prevSheet = ss.getSheetByName('◀️ Попередній період');
+    let curSheet = ss.getSheetByName('🔄 Поточний період');
+    let prevSheet = ss.getSheetByName('◀️ Попередній період');
     if (curSheet) {
       ss.setActiveSheet(curSheet);
+      SpreadsheetApp.flush();
     }
+
+    // Спочатку перемикаємо активний аркуш на Поточний період і фіксуємо стан,
+    // і тільки потім безпечно видаляємо застарілий «⏩ Майбутній період»
+    try {
+      const futureSheet = ss.getSheetByName('⏩ Майбутній період');
+      if (futureSheet && ss.getSheets().length > 1 && (!curSheet || futureSheet.getSheetId() !== curSheet.getSheetId())) {
+        ss.deleteSheet(futureSheet);
+        SpreadsheetApp.flush();
+      }
+    } catch (e) {
+      Logger.log('Future sheet cleanup skipped: ' + e.message);
+    }
+
+    curSheet = ss.getSheetByName('🔄 Поточний період');
+    prevSheet = ss.getSheetByName('◀️ Попередній період');
 
     // 6. Автоматичний пошук та підтягування листів з Gmail відповідно до дати кожного періоду
     try {
