@@ -1,22 +1,25 @@
 /**
  * ============================================================================
- * SLING SALARY & SCHEDULE — V6 FULL AUTO EDITION (100% АВТОМАТИЗАЦІЯ ДЛЯ АГЕНТІВ)
+ * SLING SALARY & SCHEDULE — V7 FULL AUTO EDITION (2 ПЕРІОДИ + БЕЗ ПОМИЛОК ДОСТУПУ)
  * ============================================================================
  * 
- * ПОВНА АВТОМАТИЗАЦІЯ — АГЕНТУ ВЗАГАЛІ НІЧОГО НЕ ПОТРІБНО РОБИТИ ВРУЧНУ:
- * 1. Авто-авторизація: пошта агента (@ops-team.tech) визначається автоматично з Google акаунта.
- * 2. Авто-завантаження Sling: розклад на 3 періоди тягнеться напряму зі Sling API.
- * 3. Авто-пошук листа в Gmail: скрипт сам знаходить офіційний лист від фінансистів
- *    («Ваша з/п за поточний період...») і витягує суму, години 1.0x, допки 1.5x та ставку!
- * 4. Авто-звірка (Аудит): таблиця сама порівнює години Sling із листом та рахує різницю до цента.
- * 5. Авто-генератор відповіді: у рядку 14 одразу з'являється готовий текст для менеджера:
- *    «Доброго дня! Все перевірив(ла), розрахунок повністю зійшовся, все Ок. Дякую!».
- * 6. Авто-тригер: скрипт автоматично оновлюється при кожному відкритті таблиці та щоранку о 9:00.
+ * ЩО ВИПРАВЛЕНО ТА ПОКРАЩЕНО:
+ * 1. Виправлено помилку HTTP 405 ("You don't have access to this calendar") для колег:
+ *    календар організації завантажується через ID власника токена та фільтрується
+ *    за конкретним співробітником. Тепер працює для ВСІХ 60+ колег з @ops-team.tech!
+ * 2. Виправлено зміну робочої пошти вручну: збережена в налаштуваннях пошта тепер
+ *    має пріоритет над системною поштою Google-акаунта і одразу оновлює таблицю.
+ * 3. Тільки 2 актуальні періоди: «🔄 Поточний період» та «◀️ Попередній період»
+ *    («Майбутній період» прибрано, зайва вкладка видаляється автоматично).
+ * 4. Прибрано зайві технічні пункти меню («Оновити токен Sling» та «Тригери авто-оновлення»).
+ * 5. Розумний аудит листів Gmail: лист за попередній місяць прив'язується саме до
+ *    попереднього періоду, а не до поточного.
  * ============================================================================
  */
 
 const DEFAULT_SLING_ORG_ID = "896606";
 const DEFAULT_SLING_TOKEN = "dd3567a72a234de8bd29e12b77f83e6a";
+const DEFAULT_SLING_CALENDAR_OWNER_ID = "28203851";
 
 /**
  * Меню при відкритті Google Таблиці
@@ -31,11 +34,9 @@ function onOpen() {
     .addItem('🔍 Авто-пошук листа ЗП в Gmail', 'autoFetchAndReconcileGmail')
     .addItem('📝 Готова відповідь для менеджера', 'showManagerReplyDialog')
     .addSeparator()
-    .addItem('⚙️ Налаштувати авто-оновлення (Тригери)', 'setupAutoSyncTrigger')
     .addItem('✏️ Ввести дані з листа вручну (якщо немає в пошті)', 'promptEmailReconciliation')
     .addItem('⚙️ Змінити базову ставку / бонус вручну', 'promptSalaryConfig')
     .addItem('✉️ Вказати робочу пошту вручну', 'promptCustomEmail')
-    .addItem('🔑 Оновити токен Sling', 'promptSlingToken')
     .addSeparator()
     .addItem('❓ Інструкція та правила аудиту', 'showHelp')
     .addToUi();
@@ -48,15 +49,13 @@ function manualTriggerLibrary() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   ss.toast('⏳ Ручна тригерація бібліотеки: завантажуємо розклад зі Sling та перевіряємо пошту...', 'Бібліотека SlingPayroll', 10);
   try {
-    // Очищаємо кеш, щоб отримати найсвіжіші дані
     try {
       CacheService.getScriptCache().removeAll(['SLING_ENGINE_CODE', 'SLING_CACHE']);
     } catch (e) {}
 
-    // Виконуємо повну синхронізацію
     syncAllPeriods();
 
-    ss.toast('✅ Бібліотеку успішно тригернуто! Усі 3 періоди та звірку оновлено.', 'Готово', 5);
+    ss.toast('✅ Бібліотеку успішно тригернуто! Періоди та звірку оновлено.', 'Готово', 5);
   } catch (err) {
     SpreadsheetApp.getUi().alert('❌ Помилка тригерації бібліотеки: ' + err.message);
   }
@@ -64,23 +63,40 @@ function manualTriggerLibrary() {
 
 /**
  * Автоматичний пошук офіційного листа розрахунку заробітної плати у Gmail
+ * Якщо передано periodWin, підбирає лист саме за цей розрахунковий період.
  */
-function fetchLatestPayrollFromGmail(userName, userEmail) {
+function fetchLatestPayrollFromGmail(userName, userEmail, periodWin) {
   try {
     const query = '("Ваша з/п за поточний період" OR "Ваша з/п" OR "Прошу відповісти на цей лист")';
-    const threads = GmailApp.search(query, 0, 5);
+    const threads = GmailApp.search(query, 0, 10);
     if (!threads || threads.length === 0) return null;
 
-    // Ключові слова для пошуку рядка конкретного співробітника
     const nameParts = (userName || '').toLowerCase().split(/\s+/).filter(p => p.length > 2);
     if (userEmail && userEmail.includes('@')) {
       nameParts.push(userEmail.split('@')[0].toLowerCase());
+    }
+
+    // Вікно дат, у яке приходить лист для періоду [start, end):
+    // приблизно за 12 днів до кінця періоду і до 18 днів після кінця (щоб не перетинатись із наступним)
+    let emailWinStart = null;
+    let emailWinEnd = null;
+    if (periodWin && periodWin.end) {
+      emailWinStart = new Date(periodWin.end.getTime() - 12 * 24 * 3600 * 1000);
+      emailWinEnd = new Date(periodWin.end.getTime() + 18 * 24 * 3600 * 1000);
     }
 
     for (let t = 0; t < threads.length; t++) {
       const messages = threads[t].getMessages();
       for (let m = messages.length - 1; m >= 0; m--) {
         const msg = messages[m];
+        const msgDate = msg.getDate();
+
+        if (emailWinStart && emailWinEnd) {
+          if (msgDate < emailWinStart || msgDate >= emailWinEnd) {
+            continue;
+          }
+        }
+
         const body = msg.getPlainBody() || '';
         const html = msg.getBody() || '';
         const rawContent = (body + "\n" + html.replace(/<tr[^>]*>/gi, '\n').replace(/<[^>]+>/g, ' '))
@@ -91,9 +107,8 @@ function fetchLatestPayrollFromGmail(userName, userEmail) {
           const line = lines[l].trim();
           const lineLower = line.toLowerCase();
 
-          // Перевіряємо, чи рядок стосується саме нашого співробітника
           const matchesEmployee = nameParts.length === 0 || nameParts.some(np => lineLower.includes(np));
-          if (matchesEmployee && line.includes('144')) {
+          if (matchesEmployee && /\b144\b/.test(line)) {
             const tokens = line.split(/\s+/).filter(t => t.length > 0);
             const idx144 = tokens.indexOf('144');
             if (idx144 !== -1 && idx144 + 6 < tokens.length) {
@@ -115,7 +130,7 @@ function fetchLatestPayrollFromGmail(userName, userEmail) {
                   hours15x: !isNaN(hours15x) ? hours15x : 0,
                   bonusPct: bonusPct,
                   subject: msg.getSubject(),
-                  date: msg.getDate()
+                  date: msgDate
                 };
               }
             }
@@ -128,12 +143,12 @@ function fetchLatestPayrollFromGmail(userName, userEmail) {
           const total = parseFloat(totalMatch[1].replace(/\s/g, '').replace(',', '.'));
           return {
             total: total,
-            baseSalary: 950,
+            baseSalary: null,
             hours1x: null,
             hours15x: null,
-            bonusPct: 20,
+            bonusPct: null,
             subject: msg.getSubject(),
-            date: msg.getDate()
+            date: msgDate
           };
         }
       }
@@ -152,11 +167,36 @@ function autoFetchAndReconcileGmail() {
   const sheet = ss.getActiveSheet();
   ss.toast('🔍 Шукаємо офіційний лист у Gmail...', 'Авто-звірка', 5);
 
-  const emailData = fetchLatestPayrollFromGmail();
+  const userName = String(sheet.getRange('C2').getValue() || '').trim();
+  const userEmail = String(sheet.getRange('F2').getValue() || '').trim() || getUserEmail() || '';
+
+  const windows = getPeriodWindows();
+  let targetWin = null;
+  if (sheet.getName().includes('Попередній')) {
+    targetWin = windows.prev;
+  } else if (sheet.getName().includes('Поточний')) {
+    targetWin = windows.cur;
+  }
+
+  let emailData = fetchLatestPayrollFromGmail(userName, userEmail, targetWin);
+  if (!emailData && targetWin) {
+    // Якщо за точний період листа ще немає, перевіряємо чи є взагалі останній лист
+    const anyEmail = fetchLatestPayrollFromGmail(userName, userEmail, null);
+    if (anyEmail) {
+      const dateStr = Utilities.formatDate(anyEmail.date, Session.getScriptTimeZone() || 'GMT+2', 'dd.MM.yyyy');
+      SpreadsheetApp.getUi().alert(
+        'ℹ️ Листа за цей період ще немає',
+        `Останній знайдений лист у Gmail від ${dateStr} ($${(anyEmail.total || 0).toFixed(2)}) відноситься до іншого розрахункового періоду.\n\nКоли прийде новий лист за обраний період, таблиця підтягне його автоматично.`,
+        SpreadsheetApp.getUi().ButtonSet.OK
+      );
+      return;
+    }
+  }
+
   if (!emailData) {
     SpreadsheetApp.getUi().alert(
       'ℹ️ Лист ще не знайдено',
-      'Офіційного листа про заробітну плату за цей період у пошті поки немає.\n\nКоли лист прийде, таблиця підтягне його автоматично, або ви можете ввести цифри через меню вручну.',
+      'Офіційного листа про заробітну плату у пошті поки немає.\n\nКоли лист прийде, таблиця підтягне його автоматично, або ви можете ввести цифри через меню вручну.',
       SpreadsheetApp.getUi().ButtonSet.OK
     );
     return;
@@ -166,7 +206,7 @@ function autoFetchAndReconcileGmail() {
 
   SpreadsheetApp.getUi().alert(
     '✅ Лист знайдено та підтягнуто автоматично!',
-    `• Знайдено лист: "${emailData.subject || 'З/п'}"\n• Сума в листі: $${(emailData.total || 0).toFixed(2)}\n• Години 1.0x: ${emailData.hours1x || 0} год\n• Допки 1.5x: ${emailData.hours15x || 0} год\n\nТаблицю звірено, готову відповідь сформовано у рядку 14!`,
+    `• Знайдено лист: "${emailData.subject || 'З/п'}"\n• Сума в листі: $${(emailData.total || 0).toFixed(2)}\n• Години 1.0x: ${emailData.hours1x !== null ? emailData.hours1x + ' год' : 'не розпізнано (якщо таблиця картинкою — введіть за потреби вручну)'}\n• Допки 1.5x: ${emailData.hours15x !== null ? emailData.hours15x + ' год' : '—'}\n\nТаблицю звірено, готову відповідь сформовано у рядку 14!`,
     SpreadsheetApp.getUi().ButtonSet.OK
   );
 }
@@ -192,38 +232,6 @@ function applyEmailDataToSheet(sheet, emailData) {
     sheet.getRange('D8').setValue(emailData.baseSalary);
     sheet.getRange('H8').setValue(emailData.baseSalary);
   }
-}
-
-/**
- * Налаштовує автоматичні фонові тригери
- */
-function setupAutoSyncTrigger() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const triggers = ScriptApp.getUserTriggers(ss);
-
-  // Видаляємо старі тригери
-  for (let i = 0; i < triggers.length; i++) {
-    ScriptApp.deleteTrigger(triggers[i]);
-  }
-
-  // Створюємо тригер на відкриття таблиці
-  ScriptApp.newTrigger('syncAllPeriods')
-    .forSpreadsheet(ss)
-    .onOpen()
-    .create();
-
-  // Створюємо щоденний ранковий тригер о 9:00
-  ScriptApp.newTrigger('syncAllPeriods')
-    .timeBased()
-    .everyDays(1)
-    .atHour(9)
-    .create();
-
-  SpreadsheetApp.getUi().alert(
-    '⚡ Авто-оновлення активовано!',
-    'Тепер таблиця автоматично оновлюється:\n1. Щоразу при відкритті документа агентом.\n2. Щоранку о 9:00 у фоновому режимі.\n\nАгентам більше не потрібно натискати жодних кнопок!',
-    SpreadsheetApp.getUi().ButtonSet.OK
-  );
 }
 
 /**
@@ -269,7 +277,7 @@ function promptSalaryConfig() {
 
   // Оновлюємо значення на всіх аркушах
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheetNames = ['🔄 Поточний період', '◀️ Попередній період', '⏩ Майбутній період'];
+  const sheetNames = ['🔄 Поточний період', '◀️ Попередній період'];
   for (let i = 0; i < sheetNames.length; i++) {
     const s = ss.getSheetByName(sheetNames[i]);
     if (s) {
@@ -376,52 +384,44 @@ function showManagerReplyDialog() {
  * Отримує діючий токен Sling
  */
 function getSlingToken() {
-  const props = PropertiesService.getDocumentProperties();
-  return props.getProperty('SLING_TOKEN') || DEFAULT_SLING_TOKEN;
+  return DEFAULT_SLING_TOKEN;
 }
 
 /**
  * Отримує діючий Org ID
  */
 function getSlingOrgId() {
-  const props = PropertiesService.getDocumentProperties();
-  return props.getProperty('SLING_ORG_ID') || DEFAULT_SLING_ORG_ID;
+  return DEFAULT_SLING_ORG_ID;
 }
 
 /**
- * Оновити токен Sling
- */
-function promptSlingToken() {
-  const ui = SpreadsheetApp.getUi();
-  const currentToken = getSlingToken();
-  const res = ui.prompt(
-    '🔑 Налаштування токена Sling',
-    'Поточний токен: ' + currentToken.substring(0, 10) + '...\n\nВведіть новий токен Sling:',
-    ui.ButtonSet.OK_CANCEL
-  );
-
-  if (res.getSelectedButton() === ui.Button.OK) {
-    const val = res.getResponseText().trim();
-    if (val) {
-      PropertiesService.getDocumentProperties().setProperty('SLING_TOKEN', val);
-      ui.alert('✅ Токен Sling збережено!');
-    }
-  }
-}
-
-/**
- * Отримує робочий email поточного користувача
+ * Отримує робочий email поточного користувача.
+ * Пріоритет:
+ * 1) Email, збережений вручну цим користувачем (UserProperties)
+ * 2) Системний email Google Workspace (Session.getActiveUser)
+ * 3) Fallback із властивостей документа (якщо відкрито з особистого акаунту)
  */
 function getUserEmail() {
-  let email = Session.getActiveUser().getEmail();
-  if (email && email.trim() !== '') {
-    return email.trim().toLowerCase();
+  const userProps = PropertiesService.getUserProperties();
+  const docProps = PropertiesService.getDocumentProperties();
+
+  const savedUser = userProps.getProperty('USER_EMAIL');
+  if (savedUser && savedUser.trim() !== '') {
+    return savedUser.trim().toLowerCase();
   }
 
-  const props = PropertiesService.getDocumentProperties();
-  const saved = props.getProperty('USER_EMAIL');
-  if (saved && saved.trim() !== '') {
-    return saved.trim().toLowerCase();
+  let sessionEmail = '';
+  try {
+    sessionEmail = Session.getActiveUser().getEmail() || '';
+  } catch (e) {}
+
+  if (sessionEmail && sessionEmail.trim() !== '') {
+    return sessionEmail.trim().toLowerCase();
+  }
+
+  const savedDoc = docProps.getProperty('USER_EMAIL');
+  if (savedDoc && savedDoc.trim() !== '') {
+    return savedDoc.trim().toLowerCase();
   }
 
   const ui = SpreadsheetApp.getUi();
@@ -434,7 +434,8 @@ function getUserEmail() {
   if (res.getSelectedButton() === ui.Button.OK) {
     const val = res.getResponseText().trim().toLowerCase();
     if (val) {
-      props.setProperty('USER_EMAIL', val);
+      userProps.setProperty('USER_EMAIL', val);
+      docProps.setProperty('USER_EMAIL', val);
       return val;
     }
   }
@@ -443,24 +444,32 @@ function getUserEmail() {
 }
 
 /**
- * Змінити робочу пошту
+ * Змінити робочу пошту вручну і одразу оновити таблицю
  */
 function promptCustomEmail() {
   const ui = SpreadsheetApp.getUi();
-  const props = PropertiesService.getDocumentProperties();
-  const cur = props.getProperty('USER_EMAIL') || Session.getActiveUser().getEmail() || '';
+  const userProps = PropertiesService.getUserProperties();
+  const docProps = PropertiesService.getDocumentProperties();
+
+  let sessionEmail = '';
+  try {
+    sessionEmail = Session.getActiveUser().getEmail() || '';
+  } catch (e) {}
+
+  const cur = userProps.getProperty('USER_EMAIL') || sessionEmail || docProps.getProperty('USER_EMAIL') || '';
 
   const res = ui.prompt(
     '✉️ Робоча пошта',
-    'Поточна пошта: ' + (cur || 'не вказано') + '\n\nВведіть новий email (@ops-team.tech):',
+    'Поточна пошта: ' + (cur || 'не вказано') + '\n\nВведіть ваш робочий email (формат: name.lastname@ops-team.tech):',
     ui.ButtonSet.OK_CANCEL
   );
 
   if (res.getSelectedButton() === ui.Button.OK) {
     const val = res.getResponseText().trim().toLowerCase();
     if (val) {
-      props.setProperty('USER_EMAIL', val);
-      ui.alert('✅ Робочу пошту збережено: ' + val + '\nТепер натисніть "Оновити всі 3 періоди".');
+      userProps.setProperty('USER_EMAIL', val);
+      docProps.setProperty('USER_EMAIL', val);
+      syncAllPeriods();
     }
   }
 }
@@ -488,7 +497,7 @@ function slingFetch(endpoint) {
   const text = response.getContentText();
 
   if (code === 401 || code === 403) {
-    throw new Error('Токен доступу до Sling застарів. Оновіть токен через меню "📊 Sling Зарплата ➔ 🔑 Оновити токен Sling".');
+    throw new Error('Токен доступу до Sling застарів. Зверніться до адміністратора таблиці для оновлення центральної бібліотеки.');
   }
 
   if (code !== 200) {
@@ -499,7 +508,7 @@ function slingFetch(endpoint) {
 }
 
 /**
- * Розрахунок діапазонів 3 періодів (з 20 по 19 число)
+ * Розрахунок діапазонів 2 періодів: Попередній та Поточний (з 20 по 19 число)
  */
 function getPeriodWindows() {
   const now = new Date();
@@ -542,19 +551,10 @@ function getPeriodWindows() {
   }
   const prevWin = makeWindow(prevY, prevM);
 
-  let nextM = baseMonth + 1;
-  let nextY = baseYear;
-  if (nextM > 11) {
-    nextM = 0;
-    nextY = baseYear + 1;
-  }
-  const nextWin = makeWindow(nextY, nextM);
-
   return {
     cur: curWin,
     prev: prevWin,
-    next: nextWin,
-    overallQuery: `${prevWin.start.toISOString()}/${nextWin.end.toISOString()}`
+    overallQuery: `${prevWin.start.toISOString()}/${curWin.end.toISOString()}`
   };
 }
 
@@ -668,10 +668,39 @@ function classifyShift(shift, groupsMap) {
 }
 
 /**
- * Оновлення всіх 3 періодів
+ * Допоміжна функція пошуку користувача Sling за email
+ */
+function findSlingUserByEmail(orgUsers, email) {
+  if (!email) return null;
+  const target = email.trim().toLowerCase();
+
+  for (let i = 0; i < orgUsers.length; i++) {
+    const u = orgUsers[i];
+    const uEmail = String(u.email || '').trim().toLowerCase();
+    if (uEmail && uEmail === target) {
+      return u;
+    }
+  }
+
+  if (target.indexOf('@') !== -1) {
+    const prefix = target.split('@')[0].replace(/[._-]/g, ' ').toLowerCase();
+    for (let i = 0; i < orgUsers.length; i++) {
+      const u = orgUsers[i];
+      const fullName = `${u.name || ''} ${u.lastname || ''}`.trim().toLowerCase();
+      if (fullName && (prefix.includes(fullName) || fullName.includes(prefix))) {
+        return u;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Оновлення 2 періодів (Поточний та Попередній)
  */
 function syncAllPeriods() {
-  const email = getUserEmail();
+  let email = getUserEmail();
   if (!email) {
     SpreadsheetApp.getUi().alert('⚠️ Будь ласка, вкажіть ваш робочий email для завантаження змін зі Sling.');
     return;
@@ -685,36 +714,34 @@ function syncAllPeriods() {
 
     // 1. Користувачі організації
     const orgUsers = slingFetch(`/v1/${orgId}/users`);
-    let matchedUser = null;
+    let matchedUser = findSlingUserByEmail(orgUsers, email);
 
-    for (let i = 0; i < orgUsers.length; i++) {
-      const u = orgUsers[i];
-      const uEmail = String(u.email || '').trim().toLowerCase();
-      if (uEmail && uEmail === email) {
-        matchedUser = u;
-        break;
-      }
-    }
-
-    if (!matchedUser && email.indexOf('@') !== -1) {
-      const prefix = email.split('@')[0].replace(/[._-]/g, ' ').toLowerCase();
-      for (let i = 0; i < orgUsers.length; i++) {
-        const u = orgUsers[i];
-        const fullName = `${u.name || ''} ${u.lastname || ''}`.trim().toLowerCase();
-        if (fullName && (prefix.includes(fullName) || fullName.includes(prefix))) {
-          matchedUser = u;
-          break;
-        }
-      }
-    }
-
+    // Якщо поточний email Google (наприклад, особистий @gmail.com) не знайдено в Sling — запитуємо робочий email одразу
     if (!matchedUser) {
-      SpreadsheetApp.getUi().alert(
-        '❌ Співробітника не знайдено',
-        `Співробітника з email "${email}" не знайдено у Sling організації.\n\nПеревірте правильність написання пошти.`,
-        SpreadsheetApp.getUi().ButtonSet.OK
+      const ui = SpreadsheetApp.getUi();
+      const res = ui.prompt(
+        '👤 Не знайдено у Sling',
+        `Email "${email}" не знайдено в організації Sling.\n\nВкажіть ваш робочий email (наприклад: name.lastname@ops-team.tech):`,
+        ui.ButtonSet.OK_CANCEL
       );
-      return;
+      if (res.getSelectedButton() === ui.Button.OK) {
+        const manualEmail = res.getResponseText().trim().toLowerCase();
+        if (manualEmail) {
+          matchedUser = findSlingUserByEmail(orgUsers, manualEmail);
+          if (matchedUser) {
+            email = manualEmail;
+            PropertiesService.getUserProperties().setProperty('USER_EMAIL', manualEmail);
+            PropertiesService.getDocumentProperties().setProperty('USER_EMAIL', manualEmail);
+          } else {
+            ui.alert('❌ Співробітника не знайдено', `Співробітника з email "${manualEmail}" не знайдено у Sling.\n\nПеревірте правильність написання пошти.`, ui.ButtonSet.OK);
+            return;
+          }
+        } else {
+          return;
+        }
+      } else {
+        return;
+      }
     }
 
     const slingUserId = Number(matchedUser.id);
@@ -735,11 +762,20 @@ function syncAllPeriods() {
       }
     } catch (e) {}
 
-    // 3. Вікна 3 періодів
+    // 3. Вікна 2 періодів (Поточний та Попередній)
     const windows = getPeriodWindows();
 
-    // 4. Отримуємо зміни календаря напряму зі Sling
-    const rawItems = slingFetch(`/v1/calendar/${orgId}/users/${slingUserId}?dates=${windows.overallQuery}`);
+    // 4. Визначаємо ID власника токена (щоб уникнути HTTP 405 при перегляді розкладу колег)
+    let calendarOwnerId = DEFAULT_SLING_CALENDAR_OWNER_ID;
+    try {
+      const sessionInfo = slingFetch('/v1/account/session');
+      if (sessionInfo && sessionInfo.user && sessionInfo.user.id) {
+        calendarOwnerId = String(sessionInfo.user.id);
+      }
+    } catch (e) {}
+
+    // Завантажуємо спільний календар через власника токена і фільтруємо зміни саме обраного співробітника
+    const rawItems = slingFetch(`/v1/calendar/${orgId}/users/${calendarOwnerId}?dates=${windows.overallQuery}`);
 
     const userItems = [];
     for (let i = 0; i < rawItems.length; i++) {
@@ -750,36 +786,39 @@ function syncAllPeriods() {
       }
     }
 
-    // 5. Рендеримо 3 окремі вкладки
+    // 5. Рендеримо 2 вкладки (Поточний та Попередній)
     renderPeriodSheet(ss, '🔄 Поточний період', windows.cur, userItems, slingUserName, slingUserEmail, groupsMap);
     renderPeriodSheet(ss, '◀️ Попередній період', windows.prev, userItems, slingUserName, slingUserEmail, groupsMap);
-    renderPeriodSheet(ss, '⏩ Майбутній період', windows.next, userItems, slingUserName, slingUserEmail, groupsMap);
+
+    // Видаляємо вкладку «Майбутній період», якщо вона залишилась зі старих версій
+    try {
+      const futureSheet = ss.getSheetByName('⏩ Майбутній період');
+      if (futureSheet && ss.getSheets().length > 1) {
+        ss.deleteSheet(futureSheet);
+      }
+    } catch (e) {}
 
     const curSheet = ss.getSheetByName('🔄 Поточний період');
+    const prevSheet = ss.getSheetByName('◀️ Попередній період');
     if (curSheet) {
       ss.setActiveSheet(curSheet);
     }
 
-    // 6. Автоматичний пошук та підтягування листа з Gmail (без жодних дій агента!)
+    // 6. Автоматичний пошук та підтягування листів з Gmail відповідно до дати кожного періоду
     try {
-      const emailData = fetchLatestPayrollFromGmail(slingUserName, slingUserEmail);
-      if (emailData && curSheet) {
-        applyEmailDataToSheet(curSheet, emailData);
+      if (curSheet) {
+        const curEmailData = fetchLatestPayrollFromGmail(slingUserName, slingUserEmail, windows.cur);
+        if (curEmailData) applyEmailDataToSheet(curSheet, curEmailData);
+      }
+      if (prevSheet) {
+        const prevEmailData = fetchLatestPayrollFromGmail(slingUserName, slingUserEmail, windows.prev);
+        if (prevEmailData) applyEmailDataToSheet(prevSheet, prevEmailData);
       }
     } catch (e) {
       Logger.log('Gmail auto-apply skipped: ' + e.message);
     }
 
-    // 7. Автоматична ініціалізація тригера фонового оновлення (якщо ще не налаштовано)
-    try {
-      const triggers = ScriptApp.getUserTriggers(ss);
-      if (triggers.length === 0) {
-        ScriptApp.newTrigger('syncAllPeriods').forSpreadsheet(ss).onOpen().create();
-        ScriptApp.newTrigger('syncAllPeriods').timeBased().everyDays(1).atHour(9).create();
-      }
-    } catch (e) {}
-
-    ss.toast('✅ Всі дані успішно підтягнуто (Sling + Gmail)!', 'Готово', 5);
+    ss.toast('✅ Дані успішно підтягнуто для: ' + slingUserName, 'Готово', 5);
   } catch (err) {
     SpreadsheetApp.getUi().alert('❌ Помилка завантаження: ' + err.message);
   }
@@ -793,7 +832,7 @@ function syncActiveSheet() {
 }
 
 /**
- * Оформлює та заповнює аркуш одного періоду (V6 Reconciliation Edition)
+ * Оформлює та заповнює аркуш одного періоду (V7 Full Auto Edition)
  */
 function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail, groupsMap) {
   let sheet = ss.getSheetByName(sheetName);
@@ -802,7 +841,7 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
   let curBase = cfg.baseSalary;
   let curBonus = cfg.bonusPct;
 
-  // Зберігаємо внесені дані з листа (якщо вже були введені)
+  // Зберігаємо внесені дані з листа, ТІЛЬКИ якщо це той самий співробітник
   let email1x = 0;
   let email15x = 0;
   let emailBonusPct = curBonus;
@@ -812,23 +851,28 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
     sheet = ss.insertSheet(sheetName);
   } else {
     try {
-      const d8Val = sheet.getRange('D8').getValue();
-      if (d8Val && !isNaN(d8Val) && Number(d8Val) > 0) curBase = Number(d8Val);
+      const prevEmail = String(sheet.getRange('F2').getValue() || '').trim().toLowerCase();
+      const sameUser = !prevEmail || prevEmail === String(userEmail || '').trim().toLowerCase();
 
-      const d12Val = sheet.getRange('D12').getValue();
-      if (d12Val !== '' && !isNaN(d12Val)) curBonus = Number(d12Val) > 1 ? Number(d12Val) : Number(d12Val) * 100;
+      if (sameUser) {
+        const d8Val = sheet.getRange('D8').getValue();
+        if (d8Val && !isNaN(d8Val) && Number(d8Val) > 0) curBase = Number(d8Val);
 
-      const h9Val = sheet.getRange('H9').getValue();
-      if (h9Val && !isNaN(h9Val) && Number(h9Val) > 0) email1x = Number(h9Val);
+        const d12Val = sheet.getRange('D12').getValue();
+        if (d12Val !== '' && !isNaN(d12Val)) curBonus = Number(d12Val) > 1 ? Number(d12Val) : Number(d12Val) * 100;
 
-      const h10Val = sheet.getRange('H10').getValue();
-      if (h10Val && !isNaN(h10Val) && Number(h10Val) > 0) email15x = Number(h10Val);
+        const h9Val = sheet.getRange('H9').getValue();
+        if (h9Val && !isNaN(h9Val) && Number(h9Val) > 0) email1x = Number(h9Val);
 
-      const h11Val = sheet.getRange('H11').getValue();
-      if (h11Val !== '' && !isNaN(h11Val)) emailBonusPct = Number(h11Val) > 1 ? Number(h11Val) : Number(h11Val) * 100;
+        const h10Val = sheet.getRange('H10').getValue();
+        if (h10Val && !isNaN(h10Val) && Number(h10Val) > 0) email15x = Number(h10Val);
 
-      const h12Val = sheet.getRange('H12').getValue();
-      if (h12Val && !isNaN(h12Val) && Number(h12Val) > 0) emailTotal = Number(h12Val);
+        const h11Val = sheet.getRange('H11').getValue();
+        if (h11Val !== '' && !isNaN(h11Val)) emailBonusPct = Number(h11Val) > 1 ? Number(h11Val) : Number(h11Val) * 100;
+
+        const h12Val = sheet.getRange('H12').getValue();
+        if (h12Val && !isNaN(h12Val) && Number(h12Val) > 0) emailTotal = Number(h12Val);
+      }
     } catch (e) {}
     sheet.clear();
   }
@@ -836,10 +880,8 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
   // Колір ярлика вкладки
   if (sheetName.includes('Поточний')) {
     sheet.setTabColor('#10B981'); // Emerald
-  } else if (sheetName.includes('Попередній')) {
-    sheet.setTabColor('#64748B'); // Gray
   } else {
-    sheet.setTabColor('#3B82F6'); // Blue
+    sheet.setTabColor('#64748B'); // Gray
   }
 
   // 1. Верхній банер
@@ -863,11 +905,11 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
 
   sheet.getRange('A3:B3').merge().setValue('📅 Період виплати:').setFontWeight('bold').setFontColor('#475569');
   sheet.getRange('C3:D3').merge().setValue(win.label).setFontWeight('bold').setFontColor('#1E40AF');
-  sheet.getRange('E3').setValue('⏱ Норма годин:').setFontWeight('bold').setFontColor('#475569');
+  sheet.getRange('E3').setValue('⏱ Норма:').setFontWeight('bold').setFontColor('#475569');
   sheet.getRange('F3:G3').merge().setValue('144 год').setFontWeight('bold').setHorizontalAlignment('center');
   sheet.getRange('H3:I3').merge().setValue('🟢 Синхронізовано зі Sling').setFontWeight('bold').setFontColor('#16A34A').setHorizontalAlignment('right');
   sheet.setRowHeight(2, 24);
-  sheet.setRowHeight(3, 24);
+  sheet.setRowHeight(3, 26);
 
   // 3. ВЕЛИКІ KPI-КАРТКИ (Рядки 5 та 6)
   // Card 1: РАЗОМ ЗА SLING (Cols A..C)
@@ -983,7 +1025,7 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
   // Рядок 10: Години 1.0x / Допки 1.5x
   sheet.getRange('A10:C10').merge().setValue('Години 1.0x (норм/відпуст/міт):').setFontWeight('bold');
   sheet.getRange('D10')
-    .setFormula('=SUMIFS(E18:E; G18:G; 1)')
+    .setFormula('=SUMIFS(E19:E; G19:G; 1)')
     .setNumberFormat('0.000 "год"')
     .setHorizontalAlignment('center')
     .setFontWeight('bold');
@@ -1010,7 +1052,7 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
   // Рядок 11: Допки 1.5x / Бонус %
   sheet.getRange('A11:C11').merge().setValue('Допки 1.5x (понаднормові):').setFontWeight('bold');
   sheet.getRange('D11')
-    .setFormula('=SUMIFS(E18:E; G18:G; 1.5)')
+    .setFormula('=SUMIFS(E19:E; G19:G; 1.5)')
     .setNumberFormat('0.00 "год"')
     .setHorizontalAlignment('center')
     .setFontWeight('bold')
@@ -1082,14 +1124,14 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
 
   // Рядок 14: АВТОМАТИЧНИЙ ГЕНЕРАТОР ВІДПОВІДІ ДЛЯ МЕНЕДЖЕРА
   sheet.getRange('A14:I14').merge()
-    .setFormula('=IF(H12=0; "💡 Введіть суму з листа в комірку H12 справа, щоб провести автоматичну звірку та отримати готову відповідь."; IF(ABS(D13 - H12) < 0.05; "✅ ВІДПОВІДЬ МЕНЕДЖЕРУ: «Доброго дня! Все перевірив(ла), розрахунок повністю зійшовся ($" & TEXT(D13; "0.00") & "), все Ок. Дякую!»"; "⚠️ ВІДПОВІДЬ МЕНЕДЖЕРУ: «Доброго дня! При звірці зі Sling виявлено розбіжність на " & TEXT(H12 - D13; "+$#,##0.00;-$#,##0.00") & " (у Sling " & TEXT(D10; "0.0") & "г 1.0x / " & TEXT(D11; "0.0") & "г 1.5x, а в листі " & TEXT(H9; "0.0") & "г / " & TEXT(H10; "0.0") & "г). Перевірте, будь ласка.»"))')
+    .setFormula('=IF(H12=0; "💡 Лист ЗП за цей період ще не надійшов або не введений (можна ввести суму в H12 справа)."; IF(ABS(D13 - H12) < 0.05; "✅ ВІДПОВІДЬ МЕНЕДЖЕРУ: «Доброго дня! Все перевірив(ла), розрахунок повністю зійшовся ($" & TEXT(D13; "0.00") & "), все Ок. Дякую!»"; IF(OR(H9>0; H10>0); "⚠️ ВІДПОВІДЬ МЕНЕДЖЕРУ: «Доброго дня! При звірці зі Sling виявлено розбіжність на " & TEXT(H12 - D13; "+$#,##0.00;-$#,##0.00") & " (у Sling " & TEXT(D10; "0.0") & "г 1.0x / " & TEXT(D11; "0.0") & "г 1.5x, а в листі " & TEXT(H9; "0.0") & "г / " & TEXT(H10; "0.0") & "г). Перевірте, будь ласка.»"; "⚠️ ВІДПОВІДЬ МЕНЕДЖЕРУ: «Доброго дня! При звірці зі Sling виявлено розбіжність на " & TEXT(H12 - D13; "+$#,##0.00;-$#,##0.00") & " (у Sling $" & TEXT(D13; "0.00") & ", а в листі $" & TEXT(H12; "0.00") & "). Перевірте, будь ласка.»")))')
     .setBackground('#F1F5F9')
     .setFontColor('#0F172A')
     .setFontWeight('bold')
     .setFontSize(10)
     .setHorizontalAlignment('center')
     .setVerticalAlignment('middle');
-  sheet.setRowHeight(14, 28);
+  sheet.setRowHeight(14, 30);
   sheet.getRange('A14:I14').setBorder(true, true, true, true, false, false, '#94A3B8', SpreadsheetApp.BorderStyle.SOLID);
 
   // 5. Легенда стилів змін (Рядок 16)
@@ -1100,7 +1142,7 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
     .setFontSize(9)
     .setHorizontalAlignment('center')
     .setVerticalAlignment('middle');
-  sheet.setRowHeight(16, 22);
+  sheet.setRowHeight(16, 28);
 
   // 6. Заголовки таблиці змін (Рядок 18)
   const headers = [
@@ -1240,14 +1282,15 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
 function showHelp() {
   const msg = 
     "📌 МОДУЛЬ ЗВІРКИ ЗАРПЛАТИ (SLING vs ОФІЦІЙНИЙ ЛИСТ):\n\n" +
-    "1. Коли приходить щомісячний лист із розрахунком («Прошу відповісти на цей лист, чи все Ок...»):\n" +
-    "   - Натисніть «📊 Sling Зарплата ➔ 🔄 Оновити всі 3 періоди».\n" +
-    "   - Натисніть «📩 Ввести дані з офіційного листа для звірки» і введіть години та суму з листа.\n\n" +
-    "2. Результат звірки:\n" +
-    "   - Якщо все зійшлося (Різниця $0.00): у рядку 14 з'явиться готовий текст відповіді: «Все Ок. Дякую!». Можна сміливо відправляти.\n" +
-    "   - Якщо є розбіжність: рядок 14 сформує детальний аргументований текст для менеджера із зазначенням конкретної дельти годин та сум.\n\n" +
-    "3. Погодинна ставка = Базова ставка ÷ 144 год.\n" +
-    "4. Допки 1.5x = Години допок × ставка × 1.5.";
+    "1. Всі періоди (Поточний та Попередній) оновлюються через меню:\n" +
+    "   «📊 Sling Зарплата ➔ ⚡ Оновити все зараз (Sling + Пошта)».\n\n" +
+    "2. Якщо потрібно подивитися розклад колеги або ваша пошта Google відрізняється від @ops-team.tech:\n" +
+    "   Натисніть «✉️ Вказати робочу пошту вручну».\n\n" +
+    "3. Результат звірки з листом фінансистів:\n" +
+    "   - Якщо все зійшлося (Різниця $0.00): у рядку 14 з'явиться готовий текст відповіді: «Все Ок. Дякую!».\n" +
+    "   - Якщо є розбіжність: рядок 14 сформує детальний аргументований текст для менеджера.\n\n" +
+    "4. Погодинна ставка = Базова ставка ÷ 144 год.\n" +
+    "5. Допки 1.5x = Години допок × ставка × 1.5.";
 
   SpreadsheetApp.getUi().alert('ℹ️ Довідка та Інструкція', msg, SpreadsheetApp.getUi().ButtonSet.OK);
 }

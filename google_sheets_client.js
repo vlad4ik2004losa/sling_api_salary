@@ -41,10 +41,6 @@ function showManagerReplyDialog() {
   SlingPayroll.showManagerReplyDialog();
 }
 
-function setupAutoSyncTrigger() {
-  SlingPayroll.setupAutoSyncTrigger();
-}
-
 function promptEmailReconciliation() {
   SlingPayroll.promptEmailReconciliation();
 }
@@ -55,10 +51,6 @@ function promptSalaryConfig() {
 
 function promptCustomEmail() {
   SlingPayroll.promptCustomEmail();
-}
-
-function promptSlingToken() {
-  SlingPayroll.promptSlingToken();
 }
 
 function showHelp() {
