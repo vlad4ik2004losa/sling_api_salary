@@ -50,25 +50,213 @@ function onOpen() {
 }
 
 /**
- * Автоматичний пошук офіційного листа розрахунку в Gmail (витягує лише години 1.0x та 1.5x)
+ * Витягує години 1.0x та 1.5x зі структурованої HTML-таблиці листа (з урахуванням порожніх клітинок)
+ */
+function parseHoursFromHtmlTable(html, nameParts) {
+  if (!html) return null;
+  const rowMatches = html.match(/<tr[^>]*>[\s\S]*?<\/tr>/gi);
+  if (!rowMatches) return null;
+
+  for (let r = 0; r < rowMatches.length; r++) {
+    const rowHtml = rowMatches[r];
+    const cellMatches = rowHtml.match(/<t[dh][^>]*>[\s\S]*?<\/t[dh]>/gi);
+    if (!cellMatches || cellMatches.length < 10) continue;
+
+    const cells = cellMatches.map(c =>
+      c.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim()
+    );
+    const rowLower = cells.join(' ').toLowerCase();
+    const matchesEmployee = nameParts.length === 0 || nameParts.some(np => rowLower.includes(np));
+    const idx144 = cells.indexOf('144');
+
+    if (matchesEmployee && idx144 !== -1 && idx144 + 7 < cells.length) {
+      const parseNum = (s) => {
+        if (!s) return 0;
+        const n = parseFloat(String(s).replace(/[$%\s]/g, '').replace(',', '.'));
+        return isNaN(n) ? 0 : n;
+      };
+      const base = parseNum(cells[idx144 + 1]);
+      const rate = parseNum(cells[idx144 + 2]);
+      if (base > 0 && rate > 0 && Math.abs(rate - base / 144) < 0.2) {
+        const hours1x = parseNum(cells[idx144 + 3]);
+        const hours15x = parseNum(cells[idx144 + 7]);
+        return { hours1x: hours1x, hours15x: hours15x };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Витягує години 1.0x та 1.5x із тексту або OCR-розпізнавання картинки таблиці.
+ * Перевіряє числа математично (rate = base / 144, сума = години * rate), щоб
+ * коректно розпізнавати стовпчики навіть якщо порожні клітинки зникли або рядки розбились.
+ */
+function parseHoursFromPayrollText(rawText, nameParts) {
+  if (!rawText) return null;
+
+  // Прибираємо дати та мітки заголовків ("x1,5", "1x", "13.11.2026"), щоб не збивали парсер
+  const cleaned = String(rawText)
+    .replace(/\b\d{1,2}\.\d{1,2}\.\d{2,4}\b/g, ' ')
+    .replace(/\bx\s*1[,.]5\b/gi, ' ')
+    .replace(/\b1[,.]?5?\s*x\b/gi, ' ')
+    .replace(/x1/gi, ' ');
+
+  const lower = cleaned.toLowerCase();
+  if (nameParts.length > 0 && !nameParts.some(np => lower.includes(np))) {
+    // Якщо в тексті є інші імена, але немає нашого — пропускаємо
+    if (!/\b144\b/.test(cleaned)) return null;
+  }
+
+  const numMatches = cleaned.match(/-?\d+(?:[.,]\d+)?/g);
+  if (!numMatches || numMatches.length < 5) return null;
+
+  const nums = numMatches.map(s => parseFloat(s.replace(',', '.')));
+
+  for (let i = 0; i <= nums.length - 5; i++) {
+    if (nums[i] !== 144) continue;
+    const base = nums[i + 1];
+    const rate = nums[i + 2];
+    if (!(base >= 100 && base <= 10000 && rate > 0 && Math.abs(rate - base / 144) < 0.25)) {
+      continue;
+    }
+
+    const hours1x = nums[i + 3];
+    const dollars1x = nums[i + 4];
+    if (isNaN(hours1x) || isNaN(dollars1x)) continue;
+    if (Math.abs(dollars1x - hours1x * rate) > Math.max(2.0, dollars1x * 0.03)) {
+      continue;
+    }
+
+    // Пропускаємо стовпчик past period x1 (може бути 1 число [0,0] або пара [год, $])
+    let pos = i + 5;
+    if (pos < nums.length) {
+      if (Math.abs(nums[pos]) < 0.01) {
+        pos += 1;
+      } else if (pos + 1 < nums.length && Math.abs(nums[pos + 1] - nums[pos] * rate) <= Math.max(2.0, nums[pos + 1] * 0.03)) {
+        pos += 2;
+      }
+    }
+
+    // Визначаємо Additional x1,5
+    let hours15x = 0;
+    if (pos + 1 < nums.length && nums[pos] > 0) {
+      const candH = nums[pos];
+      const candD = nums[pos + 1];
+      if (Math.abs(candD - candH * rate * 1.5) <= Math.max(2.0, candD * 0.03)) {
+        hours15x = candH;
+      }
+    }
+
+    return { hours1x: hours1x, hours15x: hours15x };
+  }
+
+  return null;
+}
+
+/**
+ * Розпізнає текст із вкладеного скріншота таблиці через вбудований OCR Google Drive
+ */
+function ocrImageBlobToText(blob) {
+  if (!blob) return '';
+
+  // 1. Якщо підключено Advanced Drive Service (v3 або v2)
+  try {
+    if (typeof Drive !== 'undefined' && Drive.Files) {
+      let docId = null;
+      if (typeof Drive.Files.create === 'function') {
+        const created = Drive.Files.create(
+          { name: 'sling_ocr_tmp', mimeType: MimeType.GOOGLE_DOCS },
+          blob,
+          { ocrLanguage: 'en' }
+        );
+        docId = created.id;
+      } else if (typeof Drive.Files.insert === 'function') {
+        const inserted = Drive.Files.insert(
+          { title: 'sling_ocr_tmp', mimeType: MimeType.GOOGLE_DOCS },
+          blob,
+          { ocr: true, ocrLanguage: 'en' }
+        );
+        docId = inserted.id;
+      }
+      if (docId) {
+        try {
+          return DocumentApp.openById(docId).getBody().getText() || '';
+        } finally {
+          try { DriveApp.getFileById(docId).setTrashed(true); } catch (e) {}
+        }
+      }
+    }
+  } catch (e) {
+    Logger.log('Advanced Drive OCR skipped: ' + e.message);
+  }
+
+  // 2. Універсальний спосіб через DriveApp + REST API v3 /copy (без потреби вмикати Services)
+  let imgFileId = null;
+  let ocrDocId = null;
+  try {
+    const imgFile = DriveApp.createFile(blob);
+    imgFileId = imgFile.getId();
+
+    const url = `https://www.googleapis.com/drive/v3/files/${imgFileId}/copy?ocrLanguage=en`;
+    const resp = UrlFetchApp.fetch(url, {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+      payload: JSON.stringify({
+        name: 'sling_ocr_tmp',
+        mimeType: 'application/vnd.google-apps.document'
+      }),
+      muteHttpExceptions: true
+    });
+
+    if (resp.getResponseCode() === 200) {
+      const data = JSON.parse(resp.getContentText());
+      ocrDocId = data.id;
+      if (ocrDocId) {
+        return DocumentApp.openById(ocrDocId).getBody().getText() || '';
+      }
+    }
+  } catch (e) {
+    Logger.log('Drive REST OCR warning: ' + e.message);
+  } finally {
+    if (ocrDocId) {
+      try { DriveApp.getFileById(ocrDocId).setTrashed(true); } catch (e) {}
+    }
+    if (imgFileId) {
+      try { DriveApp.getFileById(imgFileId).setTrashed(true); } catch (e) {}
+    }
+  }
+
+  return '';
+}
+
+/**
+ * Автоматичний пошук офіційного листа розрахунку в Gmail (підтримує HTML-таблицю, текст і скріншот через OCR)
  */
 function fetchLatestPayrollFromGmail(userName, userEmail, periodWin) {
   try {
-    const query = '("Ваша з/п за поточний період" OR "Ваша з/п" OR "Прошу відповісти на цей лист")';
+    const query = '("Ваша з/п" OR "чи все Ок" OR "Прошу відповісти на цей лист")';
     const threads = GmailApp.search(query, 0, 10);
     if (!threads || threads.length === 0) return null;
 
     const nameParts = (userName || '').toLowerCase().split(/\s+/).filter(p => p.length > 2);
     if (userEmail && userEmail.includes('@')) {
-      nameParts.push(userEmail.split('@')[0].toLowerCase());
+      const prefix = userEmail.split('@')[0].toLowerCase();
+      nameParts.push(prefix);
+      prefix.split(/[._-]/).forEach(part => {
+        if (part.length > 2 && !nameParts.includes(part)) nameParts.push(part);
+      });
     }
 
     let emailWinStart = null;
     let emailWinEnd = null;
     if (periodWin && periodWin.end) {
-      emailWinStart = new Date(periodWin.end.getTime() - 12 * 24 * 3600 * 1000);
-      emailWinEnd = new Date(periodWin.end.getTime() + 18 * 24 * 3600 * 1000);
+      emailWinStart = new Date(periodWin.end.getTime() - 14 * 24 * 3600 * 1000);
+      emailWinEnd = new Date(periodWin.end.getTime() + 15 * 24 * 3600 * 1000);
     }
+
+    const cache = CacheService.getUserCache();
 
     for (let t = 0; t < threads.length; t++) {
       const messages = threads[t].getMessages();
@@ -82,34 +270,66 @@ function fetchLatestPayrollFromGmail(userName, userEmail, periodWin) {
           }
         }
 
-        const body = msg.getPlainBody() || '';
-        const html = msg.getBody() || '';
-        const rawContent = (body + "\n" + html.replace(/<tr[^>]*>/gi, '\n').replace(/<[^>]+>/g, ' '))
-          .replace(/&nbsp;/g, ' ');
-
-        const lines = rawContent.split('\n');
-        for (let l = 0; l < lines.length; l++) {
-          const line = lines[l].trim();
-          const lineLower = line.toLowerCase();
-
-          const matchesEmployee = nameParts.length === 0 || nameParts.some(np => lineLower.includes(np));
-          if (matchesEmployee && /\b144\b/.test(line)) {
-            const tokens = line.split(/\s+/).filter(tok => tok.length > 0);
-            const idx144 = tokens.indexOf('144');
-            if (idx144 !== -1 && idx144 + 6 < tokens.length) {
-              const hours1x = parseFloat(tokens[idx144 + 3].replace(',', '.'));
-              const hours15x = parseFloat(tokens[idx144 + 6].replace(',', '.'));
-
-              if (!isNaN(hours1x) || !isNaN(hours15x)) {
-                return {
-                  hours1x: !isNaN(hours1x) ? hours1x : null,
-                  hours15x: !isNaN(hours15x) ? hours15x : 0,
-                  subject: msg.getSubject(),
-                  date: msgDate
-                };
-              }
+        const msgId = msg.getId();
+        const cacheKey = 'GMAIL_HRS_' + msgId;
+        try {
+          const cached = cache.get(cacheKey);
+          if (cached) {
+            const parsedCache = JSON.parse(cached);
+            if (parsedCache && parsedCache.hours1x !== undefined) {
+              return {
+                hours1x: parsedCache.hours1x,
+                hours15x: parsedCache.hours15x,
+                subject: msg.getSubject(),
+                date: msgDate
+              };
             }
           }
+        } catch (e) {}
+
+        const body = msg.getPlainBody() || '';
+        const html = msg.getBody() || '';
+
+        // 1. Парсимо структуровану HTML-таблицю
+        let parsed = parseHoursFromHtmlTable(html, nameParts);
+
+        // 2. Якщо не знайшли в HTML-таблиці — парсимо текстовий вміст листа
+        if (!parsed) {
+          const textContent = (body + "\n" + html.replace(/<tr[^>]*>/gi, '\n').replace(/<[^>]+>/g, ' '))
+            .replace(/&nbsp;/gi, ' ');
+          parsed = parseHoursFromPayrollText(textContent, nameParts);
+        }
+
+        // 3. Якщо таблиця в листі вставлена скріншотом — запускаємо Google Drive OCR
+        if (!parsed) {
+          const attachments = msg.getAttachments({ includeInlineImages: true, includeAttachments: true }) || [];
+          const imageBlobs = attachments
+            .filter(att => {
+              const ct = String(att.getContentType() || '').toLowerCase();
+              return ct.startsWith('image/') && att.getSize() > 3000;
+            })
+            .sort((a, b) => b.getSize() - a.getSize());
+
+          for (let k = 0; k < Math.min(imageBlobs.length, 3); k++) {
+            const ocrText = ocrImageBlobToText(imageBlobs[k]);
+            if (ocrText) {
+              parsed = parseHoursFromPayrollText(ocrText, nameParts);
+              if (parsed) break;
+            }
+          }
+        }
+
+        if (parsed) {
+          try {
+            cache.put(cacheKey, JSON.stringify(parsed), 21600);
+          } catch (e) {}
+
+          return {
+            hours1x: parsed.hours1x,
+            hours15x: parsed.hours15x,
+            subject: msg.getSubject(),
+            date: msgDate
+          };
         }
       }
     }
@@ -142,7 +362,7 @@ function autoFetchAndReconcileGmail() {
   if (!emailData || (emailData.hours1x === null && emailData.hours15x === null)) {
     SpreadsheetApp.getUi().alert(
       'ℹ️ Години з листа не знайдено автоматично',
-      'Лист за цей період ще не надійшов або таблиця в листі вставлена картинкою.\n\nВи можете ввести години вручну через меню «✏️ Ввести години з листа вручну».',
+      'Лист за цей період ще не надійшов або не вдалося розпізнати таблицю в листі.\n\nВи можете ввести години вручну через меню «✏️ Ввести години з листа вручну».',
       SpreadsheetApp.getUi().ButtonSet.OK
     );
     return;
