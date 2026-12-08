@@ -9,7 +9,7 @@
  * 2. Загальна кількість годин за місяць + випадаюча деталізація («випадашка»):
  *    - Рядок 8 показує підсумок усіх годин за місяць та інтерактивний випадаючий список (G8).
  *    - Кнопка [+] зліва біля рядка 8 розкриває детальне зведення по всіх типах змін:
- *      Основна зміна, Допка 1.5x, Тікетна допка, Мітинг, Тренінг, Відпустка, Лікарняний, Без оплати.
+ *      Основна зміна, Допка 1.5x, Тікетна допка, Мітинг, Тренінг, Відпустка, Лікарняний.
  * 3. Прибрано з меню «Ручна тригерація бібліотеки» та «Змінити базову ставку / бонус вручну».
  * 4. Звірка «Sling vs Лист» працює виключно по годинах (1.0x та 1.5x).
  * 5. Збережено всі механізми безпеки V7.2 (анти-шпигунство + без HTTP 405 для колег).
@@ -27,8 +27,7 @@ const SHIFT_CATEGORIES = [
   '👥 Мітинг 1.0x',
   '🎓 Тренінг 1.0x',
   '🏖 Відпустка 1.0x',
-  '🏥 Лікарняний 1.0x',
-  '⏳ Без оплати'
+  '🏥 Лікарняний 1.0x'
 ];
 
 /**
@@ -588,17 +587,7 @@ function classifyShift(shift, groupsMap) {
     };
   }
 
-  // 7. Без оплати
-  if (text.includes("unpaid") || text.includes("без оплат")) {
-    return {
-      label: "⏳ Без оплати",
-      multi: 0.0,
-      bgColor: "#F3F4F6",
-      fontColor: "#6B7280"
-    };
-  }
-
-  // 8. Основна зміна
+  // 7. Основна зміна (будь-яка зміна в Sling оплачується на 100%, 1.0x)
   return {
     label: "📅 Основна зміна 1.0x",
     multi: 1.0,
@@ -932,7 +921,7 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
     .setNumberFormat('0.00 "год"')
     .setHorizontalAlignment('center')
     .setVerticalAlignment('middle')
-    .setNote('💡 Сума всіх відпрацьованих/оплачуваних годин (без урахування коефіцієнта 1.5x і без годин без оплати).');
+    .setNote('💡 Сума всіх годин за місяць у Sling (без урахування коефіцієнта 1.5x).');
 
   sheet.getRange('E8')
     .setFormula('=SUM(E9:E15)')
@@ -981,7 +970,7 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
 
   sheet.setRowHeight(8, 28);
 
-  // Рядки 9–16: Деталізація за кожним типом зміни (всередині згорнутої групи)
+  // Рядки 9–15: Деталізація за кожним типом зміни (всередині згорнутої групи)
   const catColors = {
     '📅 Основна зміна 1.0x': '#FFFFFF',
     '💰 Допка 1.5x': '#FEF3C7',
@@ -989,8 +978,7 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
     '👥 Мітинг 1.0x': '#EDE9FE',
     '🎓 Тренінг 1.0x': '#E0E7FF',
     '🏖 Відпустка 1.0x': '#D1FAE5',
-    '🏥 Лікарняний 1.0x': '#FEE2E2',
-    '⏳ Без оплати': '#F3F4F6'
+    '🏥 Лікарняний 1.0x': '#FEE2E2'
   };
 
   for (let idx = 0; idx < SHIFT_CATEGORIES.length; idx++) {
@@ -1027,9 +1015,9 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
       .setVerticalAlignment('middle');
 
     sheet.getRange(rowNum, 7, 1, 2).merge()
-      .setFormula(catLabel === '⏳ Без оплати' ? '="Не оплачується"' : `=IF(D8>0; D${rowNum}/D8; 0)`)
+      .setFormula(`=IF(D8>0; D${rowNum}/D8; 0)`)
       .setBackground(rowBg)
-      .setNumberFormat(catLabel === '⏳ Без оплати' ? '@' : '0.0%')
+      .setNumberFormat('0.0%')
       .setFontColor('#475569')
       .setHorizontalAlignment('center')
       .setVerticalAlignment('middle');
@@ -1037,12 +1025,12 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
     sheet.setRowHeight(rowNum, 22);
   }
 
-  sheet.getRange('A8:H16').setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
+  sheet.getRange('A8:H15').setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
 
-  // Налаштовуємо кнопку [+] зліва на рядку 8 і згортаємо рядки 9–16 за замовчуванням
+  // Налаштовуємо кнопку [+] зліва на рядку 8 і згортаємо рядки 9–15 за замовчуванням
   try {
     sheet.setRowGroupControlPosition(SpreadsheetApp.GroupControlPosition.BEFORE);
-    sheet.getRange('A9:H16').shiftRowGroupDepth(1);
+    sheet.getRange('A9:H15').shiftRowGroupDepth(1);
     const rg = sheet.getRowGroup(9, 1);
     if (rg) rg.collapse();
   } catch (e) {
@@ -1138,7 +1126,7 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
 
   // 6. Легенда стилів змін (Рядок 24)
   sheet.getRange('A24:H24').merge()
-    .setValue('🎨 СТИЛІ:  💰 Допка 1.5x  |  🎫 Тікети  |  👥 Мітинг  |  🎓 Тренінг  |  🏥 Лікарняний  |  🏖 Відпустка  |  📅 Основна  |  ⏳ Без оплати')
+    .setValue('🎨 СТИЛІ:  💰 Допка 1.5x  |  🎫 Тікети  |  👥 Мітинг  |  🎓 Тренінг  |  🏥 Лікарняний  |  🏖 Відпустка  |  📅 Основна зміна')
     .setBackground('#F8FAFC')
     .setFontColor('#475569')
     .setFontSize(9)
@@ -1284,7 +1272,7 @@ function showHelp() {
     "2. Звірка годин із листом:\n" +
     "   - Години 1.0x та Допки 1.5x підтягуються зі Sling автоматично.\n" +
     "   - У рядку 22 формується готовий текст відповіді для менеджера.\n\n" +
-    "3. Оплата часу: звичайні зміни/тікети/мітинги/відпустка/лікарняні = 1.0x, понаднормові допки = 1.5x, без оплати = 0.0x.";
+    "3. Оплата часу: усі зміни в Sling (основні, тікети, мітинги, тренінги, відпустка, лікарняні) = 1.0x, понаднормові допки = 1.5x.";
 
   SpreadsheetApp.getUi().alert('ℹ️ Довідка та Інструкція', msg, SpreadsheetApp.getUi().ButtonSet.OK);
 }
