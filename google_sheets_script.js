@@ -391,22 +391,33 @@ function applyEmailDataToSheet(sheet, emailData) {
 }
 
 /**
- * Діалог ручного введення годин з отриманого листа для звірки
+ * Діалог ручного введення годин з отриманого листа для звірки (тільки для поточного активного аркуша)
  */
 function promptEmailReconciliation() {
   const ui = SpreadsheetApp.getUi();
-  const sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getActiveSheet();
 
   if (!sheet || (!sheet.getName().includes('період') && !sheet.getName().includes('Поточний'))) {
     ui.alert('⚠️ Будь ласка, перейдіть на вкладку потрібного періоду («🔄 Поточний період» або «◀️ Попередній період»).');
     return;
   }
 
+  // Якщо активний аркуш ще не заповнений — спочатку розраховуємо тільки його
+  if (!sheet.getRange('D19').getFormula()) {
+    syncActiveSheet();
+    sheet = ss.getActiveSheet();
+  }
+
+  const sheetTitle = sheet.getName();
+  const periodLabel = String(sheet.getRange('C3').getValue() || '').trim();
+  const periodHint = periodLabel ? `${sheetTitle} (${periodLabel})` : sheetTitle;
+
   // 1. Години 1.0x з листа
   const cur1x = sheet.getRange('D19').getValue() || 0;
   const res1x = ui.prompt(
-    '📩 Звірка: Години 1.0x (основні / тікети / міти / відп / лікарн)',
-    `Введіть кількість годин 1.0x з листа (за даними Sling: ${Number(cur1x).toFixed(2)} год):`,
+    `📩 Звірка [${sheetTitle}]: Години 1.0x`,
+    `Аркуш: ${periodHint}\nВведіть кількість годин 1.0x з листа (за даними Sling на цьому аркуші: ${Number(cur1x).toFixed(2)} год):`,
     ui.ButtonSet.OK_CANCEL
   );
   if (res1x.getSelectedButton() !== ui.Button.OK) return;
@@ -415,13 +426,14 @@ function promptEmailReconciliation() {
   // 2. Допки 1.5x з листа
   const cur15x = sheet.getRange('D20').getValue() || 0;
   const res15x = ui.prompt(
-    '📩 Звірка: Допки 1.5x (понаднормові години)',
-    `Введіть кількість додаткових годин 1.5x з листа (за даними Sling: ${Number(cur15x).toFixed(2)} год):`,
+    `📩 Звірка [${sheetTitle}]: Допки 1.5x`,
+    `Аркуш: ${periodHint}\nВведіть кількість додаткових годин 1.5x з листа (за даними Sling на цьому аркуші: ${Number(cur15x).toFixed(2)} год):`,
     ui.ButtonSet.OK_CANCEL
   );
   if (res15x.getSelectedButton() !== ui.Button.OK) return;
   const email15x = parseFloat(res15x.getResponseText().replace(',', '.').trim()) || 0;
 
+  // Записуємо та розраховуємо ТІЛЬКИ на поточному активному аркуші
   sheet.getRange('F19').setValue(email1x);
   sheet.getRange('F20').setValue(email15x);
   SpreadsheetApp.flush();
@@ -433,14 +445,14 @@ function promptEmailReconciliation() {
 
   if (Math.abs(diff1x) < 0.05 && Math.abs(diff15x) < 0.05) {
     ui.alert(
-      '🟢 ГОДИНИ ПОВНІСТЮ ЗБІГАЮТЬСЯ!',
-      `• 1.0x: ${sling1x.toFixed(2)} год (Sling) = ${email1x.toFixed(2)} год (Лист)\n• 1.5x: ${sling15x.toFixed(2)} год (Sling) = ${email15x.toFixed(2)} год (Лист)\n\nМожете відповідати менеджеру: «Все Ок»!`,
+      `🟢 ГОДИНИ ЗБІГАЮТЬСЯ [${sheetTitle}]`,
+      `Період: ${periodHint}\n• 1.0x: ${sling1x.toFixed(2)} год (Sling) = ${email1x.toFixed(2)} год (Лист)\n• 1.5x: ${sling15x.toFixed(2)} год (Sling) = ${email15x.toFixed(2)} год (Лист)\n\nМожете відповідати менеджеру: «Все Ок»!`,
       ui.ButtonSet.OK
     );
   } else {
     ui.alert(
-      '⚠️ ВИЯВЛЕНО РОЗБІЖНІСТЬ У ГОДИНАХ!',
-      `• Різниця 1.0x: ${diff1x >= 0 ? '+' : ''}${diff1x.toFixed(2)} год\n• Різниця 1.5x: ${diff15x >= 0 ? '+' : ''}${diff15x.toFixed(2)} год\n\nУ рядку 22 таблиці сформовано готовий текст відповіді для менеджера.`,
+      `⚠️ Є РОЗБІЖНІСТЬ У ГОДИНАХ [${sheetTitle}]`,
+      `Період: ${periodHint}\n• Різниця 1.0x: ${diff1x >= 0 ? '+' : ''}${diff1x.toFixed(2)} год\n• Різниця 1.5x: ${diff15x >= 0 ? '+' : ''}${diff15x.toFixed(2)} год\n\nУ рядку 22 цього аркуша сформовано готовий текст відповіді для менеджера.`,
       ui.ButtonSet.OK
     );
   }
@@ -842,9 +854,9 @@ function findSlingUserByEmail(orgUsers, email) {
 }
 
 /**
- * Оновлення 2 періодів (Поточний та Попередній)
+ * Спільна функція оновлення періодів (всіх або лише поточного активного аркуша)
  */
-function syncAllPeriods() {
+function runSlingSync(onlyActiveSheet) {
   let email = getUserEmail();
   if (!email) {
     SpreadsheetApp.getUi().alert('⚠️ Будь ласка, вкажіть ваш робочий email для завантаження змін зі Sling.');
@@ -852,6 +864,9 @@ function syncAllPeriods() {
   }
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const activeSheet = ss.getActiveSheet();
+  const activeName = activeSheet ? activeSheet.getName() : '';
+
   ss.toast('⏳ Отримуємо розклад годин напряму зі Sling API...', 'Синхронізація', 15);
 
   try {
@@ -906,6 +921,23 @@ function syncAllPeriods() {
 
     const windows = getPeriodWindows();
 
+    // Визначаємо, які вкладки потрібно оновити
+    let targets = [
+      { name: '🔄 Поточний період', win: windows.cur },
+      { name: '◀️ Попередній період', win: windows.prev }
+    ];
+    let queryRange = windows.overallQuery;
+
+    if (onlyActiveSheet) {
+      if (activeName.includes('Попередній')) {
+        targets = [{ name: '◀️ Попередній період', win: windows.prev }];
+        queryRange = `${windows.prev.start.toISOString()}/${windows.prev.end.toISOString()}`;
+      } else {
+        targets = [{ name: '🔄 Поточний період', win: windows.cur }];
+        queryRange = `${windows.cur.start.toISOString()}/${windows.cur.end.toISOString()}`;
+      }
+    }
+
     let calendarOwnerId = DEFAULT_SLING_CALENDAR_OWNER_ID;
     try {
       const sessionInfo = slingFetch('/v1/account/session');
@@ -914,7 +946,7 @@ function syncAllPeriods() {
       }
     } catch (e) {}
 
-    const rawItems = slingFetch(`/v1/calendar/${orgId}/users/${calendarOwnerId}?dates=${windows.overallQuery}`);
+    const rawItems = slingFetch(`/v1/calendar/${orgId}/users/${calendarOwnerId}?dates=${queryRange}`);
 
     const userItems = [];
     for (let i = 0; i < rawItems.length; i++) {
@@ -925,54 +957,60 @@ function syncAllPeriods() {
       }
     }
 
-    renderPeriodSheet(ss, '🔄 Поточний період', windows.cur, userItems, slingUserName, slingUserEmail, groupsMap);
-    renderPeriodSheet(ss, '◀️ Попередній період', windows.prev, userItems, slingUserName, slingUserEmail, groupsMap);
+    for (let i = 0; i < targets.length; i++) {
+      renderPeriodSheet(ss, targets[i].name, targets[i].win, userItems, slingUserName, slingUserEmail, groupsMap);
+    }
     SpreadsheetApp.flush();
 
-    let curSheet = ss.getSheetByName('🔄 Поточний період');
-    let prevSheet = ss.getSheetByName('◀️ Попередній період');
-    if (curSheet) {
-      ss.setActiveSheet(curSheet);
+    const focusSheet = ss.getSheetByName(targets[0].name);
+    if (focusSheet) {
+      ss.setActiveSheet(focusSheet);
       SpreadsheetApp.flush();
     }
 
-    try {
-      const futureSheet = ss.getSheetByName('⏩ Майбутній період');
-      if (futureSheet && ss.getSheets().length > 1 && (!curSheet || futureSheet.getSheetId() !== curSheet.getSheetId())) {
-        ss.deleteSheet(futureSheet);
-        SpreadsheetApp.flush();
+    if (!onlyActiveSheet) {
+      try {
+        const futureSheet = ss.getSheetByName('⏩ Майбутній період');
+        if (futureSheet && ss.getSheets().length > 1 && (!focusSheet || futureSheet.getSheetId() !== focusSheet.getSheetId())) {
+          ss.deleteSheet(futureSheet);
+          SpreadsheetApp.flush();
+        }
+      } catch (e) {
+        Logger.log('Future sheet cleanup skipped: ' + e.message);
       }
-    } catch (e) {
-      Logger.log('Future sheet cleanup skipped: ' + e.message);
     }
 
-    curSheet = ss.getSheetByName('🔄 Поточний період');
-    prevSheet = ss.getSheetByName('◀️ Попередній період');
-
     try {
-      if (curSheet) {
-        const curEmailData = fetchLatestPayrollFromGmail(slingUserName, slingUserEmail, windows.cur);
-        if (curEmailData) applyEmailDataToSheet(curSheet, curEmailData);
-      }
-      if (prevSheet) {
-        const prevEmailData = fetchLatestPayrollFromGmail(slingUserName, slingUserEmail, windows.prev);
-        if (prevEmailData) applyEmailDataToSheet(prevSheet, prevEmailData);
+      for (let i = 0; i < targets.length; i++) {
+        const targetSheet = ss.getSheetByName(targets[i].name);
+        if (targetSheet) {
+          const emailData = fetchLatestPayrollFromGmail(slingUserName, slingUserEmail, targets[i].win);
+          if (emailData) applyEmailDataToSheet(targetSheet, emailData);
+        }
       }
     } catch (e) {
       Logger.log('Gmail auto-apply skipped: ' + e.message);
     }
 
-    ss.toast('✅ Години та розклад успішно оновлено для: ' + slingUserName, 'Готово', 5);
+    const doneLabel = onlyActiveSheet ? `Оновлено аркуш "${targets[0].name}"` : `Оновлено обидва періоди для: ${slingUserName}`;
+    ss.toast('✅ ' + doneLabel, 'Готово', 5);
   } catch (err) {
     SpreadsheetApp.getUi().alert('❌ Помилка завантаження: ' + err.message);
   }
 }
 
 /**
- * Оновлює активний аркуш
+ * Оновлення 2 періодів (Поточний та Попередній)
+ */
+function syncAllPeriods() {
+  runSlingSync(false);
+}
+
+/**
+ * Оновлює ТІЛЬКИ активний аркуш (Поточний АБО Попередній період)
  */
 function syncActiveSheet() {
-  syncAllPeriods();
+  runSlingSync(true);
 }
 
 /**
