@@ -1165,7 +1165,7 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
   const hRange = `H${startRow}:H`;
 
   sheet.getRange('A8:C8').merge()
-    .setValue('📊 ЗАГАЛЬНІ ГОДИНИ ЗА МІСЯЦЬ (натисніть "+" зліва):')
+    .setValue('📊 ЗАГАЛЬНІ ГОДИНИ ЗА МІСЯЦЬ')
     .setBackground('#1E293B')
     .setFontColor('#FFFFFF')
     .setFontWeight('bold')

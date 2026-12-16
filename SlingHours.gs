@@ -391,6 +391,240 @@ function applyEmailDataToSheet(sheet, emailData) {
 }
 
 /**
+ * Читає історію зміни Sling та підсумовує зміни, створені після листа.
+ * Враховуються разові основні зміни та допки 1.5x; повторювані/шаблонні виключаються.
+ */
+function getEventLogRecords(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (!payload || typeof payload !== 'object') return [];
+  for (const key of ['logs', 'eventLogs', 'activity', 'items', 'data']) {
+    if (Array.isArray(payload[key])) return payload[key];
+  }
+  return [payload];
+}
+
+function parseSlingLogDate(value) {
+  if (value instanceof Date && !isNaN(value.getTime())) return value;
+  if (typeof value === 'number' && isFinite(value)) {
+    const ms = value < 1000000000000 ? value * 1000 : value;
+    const date = new Date(ms);
+    return isNaN(date.getTime()) ? null : date;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const date = new Date(value);
+    return isNaN(date.getTime()) ? null : date;
+  }
+  return null;
+}
+
+function getEventLogDate(record) {
+  if (!record || typeof record !== 'object') return null;
+  const findSemanticDate = (value, depth) => {
+    if (depth > 4 || !value || typeof value !== 'object') return null;
+    for (const key of Object.keys(value)) {
+      const item = value[key];
+      if (/timestamp|created|posted|logged|activityAt|eventAt|actionAt/i.test(key)) {
+        const parsed = parseSlingLogDate(item);
+        if (parsed) return parsed;
+      }
+      if (item && typeof item === 'object') {
+        const nested = findSemanticDate(item, depth + 1);
+        if (nested) return nested;
+      }
+    }
+    return null;
+  };
+
+  const semanticDate = findSemanticDate(record, 0);
+  if (semanticDate) return semanticDate;
+  for (const key of ['date', 'time', 'datetime', 'dtcreated']) {
+    const parsed = parseSlingLogDate(record[key]);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+function hasRecurrenceRule(item) {
+  const rule = item && (item.rrule || item.recurrence || item.repeatRule);
+  if (rule === true) return true;
+  if (typeof rule === 'string') return rule.trim() !== '';
+  if (rule && typeof rule === 'object') return Object.keys(rule).length > 0;
+  return false;
+}
+
+function isTemplateBasedShift(item, logs) {
+  if (!item) return false;
+  const markerKeys = ['templateId', 'template_id', 'scheduleTemplateId', 'schedule_template_id', 'createdFromTemplate'];
+  for (const key of markerKeys) {
+    if (item[key]) return true;
+  }
+  const source = String(item.source || item.origin || item.createdFrom || '').toLowerCase();
+  if (source.includes('template')) return true;
+  return (logs || []).some(record => {
+    let payload = record.data || record.json;
+    if (typeof payload === 'string') {
+      try { payload = JSON.parse(payload); } catch (e) {}
+    }
+    const detail = JSON.stringify(payload || record).toLowerCase();
+    return /template|schedule template|recurring shift/.test(detail);
+  });
+}
+
+function getEventCreationDate(item) {
+  if (!item || !item.id) return null;
+  const cache = CacheService.getScriptCache();
+  // Versioned key ignores older cached records that did not parse `posted`.
+  const cacheKey = 'SLING_EVENT_LOGS_V2_' + String(item.id);
+  let cached = null;
+  try {
+    const rawCached = cache.get(cacheKey);
+    if (rawCached) cached = JSON.parse(rawCached);
+  } catch (e) {}
+  if (cached) {
+    return {
+      date: cached.date ? parseSlingLogDate(cached.date) : null,
+      isTemplate: Boolean(cached.isTemplate)
+    };
+  }
+
+  const response = slingFetch('/v1/calendar/' + encodeURIComponent(String(item.id)) + '/logs');
+  const records = getEventLogRecords(response);
+
+  const dated = records.map(record => ({ record: record, date: getEventLogDate(record) }))
+    .filter(entry => entry.date)
+    .sort((a, b) => a.date - b.date);
+  const created = dated.filter(entry => /creat|add/i.test(String(entry.record.type || entry.record.action || '')));
+  const result = {
+    date: created.length ? created[0].date : null,
+    isTemplate: isTemplateBasedShift(item, records)
+  };
+  try {
+    cache.put(cacheKey, JSON.stringify({
+      date: result.date ? result.date.toISOString() : null,
+      isTemplate: result.isTemplate
+    }), 21600);
+  } catch (e) {}
+  return result;
+}
+
+function calculatePossibleUncountedHours(items, win, emailDate, groupsMap) {
+  const result = { hours1x: 0, hours15x: 0, checked: 0, unknown: 0, total: 0 };
+  if (!(emailDate instanceof Date) || isNaN(emailDate.getTime())) {
+    result.message = 'Дата зарплатного листа не визначена';
+    return result;
+  }
+
+  for (const item of items || []) {
+    if (!item || !item.id || !item.dtstart || !item.dtend) continue;
+    const start = new Date(item.dtstart);
+    const end = new Date(item.dtend);
+    if (isNaN(start.getTime()) || isNaN(end.getTime()) || start < win.start || start >= win.end) continue;
+
+    const shiftClass = classifyShift(item, groupsMap);
+    const is15x = shiftClass.multi === 1.5;
+    const isRegular = shiftClass.label === '📅 Основна зміна 1.0x';
+    if (!is15x && !isRegular) continue;
+    if (hasRecurrenceRule(item) || isTemplateBasedShift(item)) continue;
+
+    result.checked++;
+    try {
+      const history = getEventCreationDate(item);
+      if (!history || !history.date) {
+        result.unknown++;
+        continue;
+      }
+      if (history.isTemplate) continue;
+      if (history.date <= emailDate) continue;
+
+      const grossHours = Math.max(0, (end.getTime() - start.getTime()) / 3600000);
+      const breakMinutes = Math.max(0, Number(item.breakDuration) || 0);
+      const netHours = Math.max(0, grossHours - breakMinutes / 60);
+      if (is15x) result.hours15x += netHours;
+      else result.hours1x += netHours;
+    } catch (e) {
+      result.unknown++;
+      Logger.log('Shift history unavailable for event ' + item.id + ': ' + e.message);
+    }
+  }
+
+  result.hours1x = Math.round(result.hours1x * 100) / 100;
+  result.hours15x = Math.round(result.hours15x * 100) / 100;
+  result.total = Math.round((result.hours1x + result.hours15x) * 100) / 100;
+  return result;
+}
+
+function applyPossibleUncountedHours(sheet, items, win, emailData, groupsMap) {
+  if (!sheet) return;
+  if (!emailData || !emailData.date) {
+    sheet.getRange('F23').setValue('Немає дати листа');
+    return;
+  }
+  const result = calculatePossibleUncountedHours(items, win, emailData.date, groupsMap);
+  if (result.message) {
+    sheet.getRange('F23').setValue(result.message);
+    return;
+  }
+  let label;
+  if (result.unknown && result.total === 0) {
+    label = `⚠️ Підсумок поки невідомий: не вдалося перевірити дату створення ${result.unknown} змін.`;
+  } else if (result.unknown) {
+    label = `Підтверджено: звичайні зміни — ${result.hours1x.toFixed(2)} год; допки 1.5x — ${result.hours15x.toFixed(2)} год; разом — ${result.total.toFixed(2)} год.\n⚠️ Ще не перевірено змін: ${result.unknown}.`;
+  } else {
+    label = `Звичайні зміни: ${result.hours1x.toFixed(2)} год\nДопки 1.5x: ${result.hours15x.toFixed(2)} год\nМожливий підсумок: ${result.total.toFixed(2)} год`;
+  }
+  sheet.getRange('F23').setValue(label);
+  sheet.getRange('F23').setNote('Показуються разові основні зміни та допки 1.5x, створені після дати зарплатного листа. Зміни з шаблону виключаються. Перерва віднімається. Якщо Sling не повертає дату створення, години позначаються як неперевірені й не прирівнюються до нуля.');
+}
+
+/** Прапорець у C8 показує або ховає розбивку категорій (рядки 9–15). */
+function onEdit(e) {
+  handleSlingDetailsToggle(e);
+}
+
+function handleSlingDetailsToggle(e) {
+  if (!e || !e.range) return;
+  const cell = e.range.getA1Notation();
+  if (cell !== 'C8' && cell !== 'H24') return;
+  const sheet = e.range.getSheet();
+  if (!sheet.getName().includes('період') && !sheet.getName().includes('Поточний')) return;
+
+  const showDetails = String(e.value || '').toUpperCase() === 'TRUE';
+  try {
+    if (cell === 'C8') {
+      if (showDetails) sheet.showRows(9, 7);
+      else sheet.hideRows(9, 7);
+    } else {
+      const lastRow = sheet.getLastRow();
+      if (lastRow >= 26) {
+        if (showDetails) sheet.showRows(26, lastRow - 25);
+        else sheet.hideRows(26, lastRow - 25);
+      }
+    }
+    sheet.getParent().toast(
+      showDetails ? 'Деталізацію показано' : 'Деталізацію згорнуто',
+      'Sling Години',
+      2
+    );
+  } catch (err) {
+    Logger.log('Category detail toggle warning: ' + err.message);
+  }
+}
+
+function ensureSlingDetailsToggleTrigger() {
+  const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  const existing = ScriptApp.getProjectTriggers().some(trigger =>
+    trigger.getHandlerFunction() === 'handleSlingDetailsToggle' &&
+    trigger.getTriggerSourceId() === spreadsheet.getId()
+  );
+  if (!existing) {
+    ScriptApp.newTrigger('handleSlingDetailsToggle')
+      .forSpreadsheet(spreadsheet)
+      .onEdit()
+      .create();
+  }
+}
+
+/**
  * Діалог ручного введення годин з отриманого листа для звірки (тільки для поточного активного аркуша)
  */
 function promptEmailReconciliation() {
@@ -857,6 +1091,8 @@ function findSlingUserByEmail(orgUsers, email) {
  * Спільна функція оновлення періодів (всіх або лише поточного активного аркуша)
  */
 function runSlingSync(onlyActiveSheet) {
+  ensureSlingDetailsToggleTrigger();
+
   let email = getUserEmail();
   if (!email) {
     SpreadsheetApp.getUi().alert('⚠️ Будь ласка, вкажіть ваш робочий email для завантаження змін зі Sling.');
@@ -985,7 +1221,8 @@ function runSlingSync(onlyActiveSheet) {
         const targetSheet = ss.getSheetByName(targets[i].name);
         if (targetSheet) {
           const emailData = fetchLatestPayrollFromGmail(slingUserName, slingUserEmail, targets[i].win);
-          if (emailData) applyEmailDataToSheet(targetSheet, emailData);
+        if (emailData) applyEmailDataToSheet(targetSheet, emailData);
+        applyPossibleUncountedHours(targetSheet, userItems, targets[i].win, emailData, groupsMap);
         }
       }
     } catch (e) {
@@ -1040,6 +1277,8 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
   let email1x = '';
   let email15x = '';
   let selectedDropdown = '📊 Усі оплачувані год';
+  let detailsExpanded = false;
+  let shiftsExpanded = false;
 
   if (!sheet) {
     sheet = ss.insertSheet(sheetName);
@@ -1059,6 +1298,12 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
         if (g8Val && (g8Val === '📊 Усі оплачувані год' || SHIFT_CATEGORIES.includes(g8Val))) {
           selectedDropdown = g8Val;
         }
+
+        const detailToggleValue = sheet.getRange('C8').getValue();
+        detailsExpanded = typeof detailToggleValue === 'boolean' && detailToggleValue;
+
+        const shiftsToggleValue = sheet.getRange('H24').getValue();
+        shiftsExpanded = typeof shiftsToggleValue === 'boolean' && shiftsToggleValue;
       }
     } catch (e) {}
     clearAllRowGroups(sheet);
@@ -1158,17 +1403,25 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
   sheet.getRange('D5:E6').setBorder(true, true, true, true, false, false, '#93C5FD', SpreadsheetApp.BorderStyle.SOLID);
   sheet.getRange('F5:H6').setBorder(true, true, true, true, false, false, '#FCD34D', SpreadsheetApp.BorderStyle.SOLID);
 
-  // 4. БЛОК ДЕТАЛІЗАЦІЇ ГОДИН (Рядок 8 — заголовок + випадаюче меню, Рядки 9–16 — згорнута випадашка [+])
+  // 4. БЛОК ДЕТАЛІЗАЦІЇ ГОДИН (прапорець C8 показує або ховає рядки 9–15)
   const startRow = 26;
   const eRange = `E${startRow}:E`;
   const fRange = `F${startRow}:F`;
   const hRange = `H${startRow}:H`;
 
-  sheet.getRange('A8:C8').merge()
-    .setValue('📊 ЗАГАЛЬНІ ГОДИНИ ЗА МІСЯЦЬ (натисніть "+" зліва):')
+  sheet.getRange('C8').insertCheckboxes().setValue(detailsExpanded)
+    .setBackground('#1E293B')
+    .setHorizontalAlignment('center')
+    .setVerticalAlignment('middle')
+    .setNote('Поставте прапорець, щоб розгорнути розбивку змін за категоріями. Зніміть, щоб згорнути.');
+
+  sheet.getRange('A8:B8').merge()
+    .setValue('📊 ГОДИНИ ЗА МІСЯЦЬ')
     .setBackground('#1E293B')
     .setFontColor('#FFFFFF')
     .setFontWeight('bold')
+    .setWrap(true)
+    .setHorizontalAlignment('left')
     .setVerticalAlignment('middle');
 
   sheet.getRange('D8')
@@ -1215,7 +1468,7 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
     .setFontWeight('bold')
     .setHorizontalAlignment('center')
     .setVerticalAlignment('middle')
-    .setNote('▼ Виберіть категорію, щоб побачити її години праворуч, або натисніть "+" зліва на рядку 8 для повного списку.');
+    .setNote('▼ Виберіть категорію, щоб побачити її години праворуч. Прапорець у C8 показує або ховає розбивку за категоріями.');
 
   sheet.getRange('H8')
     .setFormula(`=IF(G8="📊 Усі оплачувані год"; D8; SUMIFS(${eRange}; ${fRange}; G8))`)
@@ -1226,7 +1479,7 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
     .setHorizontalAlignment('center')
     .setVerticalAlignment('middle');
 
-  sheet.setRowHeight(8, 28);
+  sheet.setRowHeight(8, 34);
 
   // Рядки 9–15: Деталізація за кожним типом зміни (всередині згорнутої групи)
   const catColors = {
@@ -1285,12 +1538,17 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
 
   sheet.getRange('A8:H15').setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
 
-  // Налаштовуємо кнопку [+] зліва на рядку 8 і згортаємо рядки 9–15 за замовчуванням
+  // Групуємо рядки 9–15 і відновлюємо стан, заданий прапорцем у C8.
   try {
     sheet.setRowGroupControlPosition(SpreadsheetApp.GroupControlPosition.BEFORE);
     sheet.getRange('A9:H15').shiftRowGroupDepth(1);
     const rg = sheet.getRowGroup(9, 1);
-    if (rg) rg.collapse();
+    if (rg) {
+      if (detailsExpanded) rg.expand();
+      else rg.collapse();
+    }
+    if (detailsExpanded) sheet.showRows(9, 7);
+    else sheet.hideRows(9, 7);
   } catch (e) {
     Logger.log('Row group setup warning: ' + e.message);
   }
@@ -1382,14 +1640,44 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
   sheet.setRowHeight(22, 32);
   sheet.getRange('A22:H22').setBorder(true, true, true, true, false, false, '#94A3B8', SpreadsheetApp.BorderStyle.SOLID);
 
+  // Рядок 23: зміни, які могли не потрапити до зарплатного листа
+  sheet.getRange('A23:E23').merge()
+    .setValue('🕒 ЗМІНИ, ДОДАНІ ПІСЛЯ ЗАРПЛАТНОГО ЛИСТА')
+    .setBackground('#FEF3C7')
+    .setFontColor('#92400E')
+    .setFontWeight('bold')
+    .setVerticalAlignment('middle');
+  sheet.getRange('F23:H23').merge()
+    .setValue('Синхронізація перевірить історію Sling')
+    .setBackground('#FFFBEB')
+    .setFontColor('#78350F')
+    .setFontWeight('bold')
+    .setHorizontalAlignment('center')
+    .setVerticalAlignment('middle')
+    .setWrap(true);
+  sheet.setRowHeight(23, 48);
+  sheet.getRange('A23:H23').setBorder(true, true, true, true, false, false, '#FCD34D', SpreadsheetApp.BorderStyle.SOLID);
+
   // 6. Легенда стилів змін (Рядок 24)
-  sheet.getRange('A24:H24').merge()
+  sheet.getRange('A24:H24').breakApart();
+  sheet.getRange('A24:F24').merge()
     .setValue('🎨 СТИЛІ:  💰 Допка 1.5x  |  🎫 Тікети  |  👥 Мітинг  |  🎓 Тренінг  |  🏥 Лікарняний  |  🏖 Відпустка  |  📅 Основна зміна')
     .setBackground('#F8FAFC')
     .setFontColor('#475569')
     .setFontSize(9)
     .setHorizontalAlignment('center')
     .setVerticalAlignment('middle');
+  sheet.getRange('G24').setValue('📋 Зміни')
+    .setBackground('#F8FAFC')
+    .setFontColor('#475569')
+    .setFontSize(9)
+    .setHorizontalAlignment('right')
+    .setVerticalAlignment('middle');
+  sheet.getRange('H24').insertCheckboxes().setValue(shiftsExpanded)
+    .setBackground('#F8FAFC')
+    .setHorizontalAlignment('center')
+    .setVerticalAlignment('middle')
+    .setNote('Поставте прапорець, щоб розгорнути список змін із рядка 26. Зніміть, щоб згорнути.');
   sheet.setRowHeight(24, 24);
 
   // 7. Заголовки таблиці змін (Рядок 25) — тільки 8 колонок без колонки грошей
@@ -1511,6 +1799,8 @@ function renderPeriodSheet(ss, sheetName, win, allUserItems, userName, userEmail
   }
 
   const lastRow = Math.max(startRow, (startRow - 1) + (shiftsInWindow.length || 1));
+  if (shiftsExpanded) sheet.showRows(startRow, lastRow - startRow + 1);
+  else sheet.hideRows(startRow, lastRow - startRow + 1);
   const maxRows = sheet.getMaxRows();
   if (maxRows > lastRow + 3) {
     sheet.deleteRows(lastRow + 4, maxRows - (lastRow + 3));
@@ -1526,7 +1816,7 @@ function showHelp() {
     "1. Загальні години та випадашка:\n" +
     "   - Таблиця працює з двома періодами (20–19 число): «🔄 Поточний період» та «◀️ Попередній період».\n" +
     "   - Рядок 8 показує загальну кількість годин за місяць.\n" +
-    "   - Натисніть «+» зліва біля рядка 8, щоб розгорнути деталізацію по всіх категоріях (Основна зміна, Допка 1.5x, Тікети, Мітинги, Тренінги, Відпустка, Лікарняний), або оберіть категорію в меню G8.\n\n" +
+    "   - Поставте прапорець у C8, щоб показати деталізацію по категоріях; зніміть його, щоб згорнути. Категорію також можна обрати у меню G8.\n\n" +
     "2. Оновлення та автоматична звірка з листом:\n" +
     "   - «⚡ Оновити все зараз (Sling + Пошта)» — оновлює обидва періоди й автоматично зчитує години 1.0x / 1.5x із листа в Gmail (навіть якщо таблиця в листі вставлена скріншотом).\n" +
     "   - «📌 Оновити поточний аркуш» та «✏️ Ввести години з листа вручну» — працюють виключно для тієї вкладки періоду, на якій ви зараз перебуваєте.\n\n" +

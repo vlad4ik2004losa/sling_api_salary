@@ -1,0 +1,987 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0">
+  <title>Sling · Мій розклад</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      --bg:          var(--tg-theme-bg-color,           #17212b);
+      --text:        var(--tg-theme-text-color,         #f5f5f5);
+      --hint:        var(--tg-theme-hint-color,         #708499);
+      --link:        var(--tg-theme-link-color,         #5288c1);
+      --btn:         var(--tg-theme-button-color,       #2b5278);
+      --btn-text:    var(--tg-theme-button-text-color,  #ffffff);
+      --sec-bg:      var(--tg-theme-secondary-bg-color, #232e3c);
+      --green:  #31b545;
+      --gold:   #f5a623;
+      --red:    #e05252;
+      --tab-h: 56px;
+      --bottom-safe: env(safe-area-inset-bottom, 0px);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0; padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    }
+
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 15px;
+      line-height: 1.45;
+      overscroll-behavior: none;
+    }
+
+    /* ── Layout ────────────────────────────────────── */
+    #app {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+
+    /* ── Tab bar (bottom) ──────────────────────────── */
+    .tab-bar {
+      display: flex;
+      background: var(--sec-bg);
+      border-top: 1px solid rgba(255,255,255,0.07);
+      height: calc(var(--tab-h) + var(--bottom-safe));
+      padding-bottom: var(--bottom-safe);
+      flex-shrink: 0;
+      z-index: 10;
+    }
+
+    .tab-btn {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      cursor: pointer;
+      background: none;
+      border: none;
+      color: var(--hint);
+      font-size: 11px;
+      font-weight: 500;
+      transition: color 0.2s;
+      padding: 8px 0 4px;
+    }
+
+    .tab-btn .tab-icon {
+      font-size: 22px;
+      line-height: 1;
+    }
+
+    .tab-btn.active {
+      color: var(--link);
+    }
+
+    .tab-indicator {
+      position: absolute;
+      bottom: calc(var(--tab-h) + var(--bottom-safe));
+      height: 2px;
+      background: var(--link);
+      border-radius: 2px 2px 0 0;
+      transition: left 0.25s, width 0.25s;
+    }
+
+    /* ── Content area ──────────────────────────────── */
+    .tab-content {
+      flex: 1;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .tab-pane {
+      display: none;
+      padding: 12px 14px;
+      padding-bottom: 24px;
+    }
+
+    .tab-pane.active {
+      display: block;
+    }
+
+    /* ── Generic cards ─────────────────────────────── */
+    .card {
+      background: var(--sec-bg);
+      border-radius: 14px;
+      padding: 14px 16px;
+      margin-bottom: 10px;
+    }
+
+    .card-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--hint);
+      margin-bottom: 10px;
+    }
+
+    /* ── Pill selector ─────────────────────────────── */
+    .pill-row {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+
+    .pill {
+      flex: 1;
+      padding: 8px 4px;
+      background: var(--bg);
+      border: 1.5px solid rgba(255,255,255,0.08);
+      color: var(--hint);
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+      transition: all 0.2s;
+      user-select: none;
+    }
+
+    .pill.active {
+      background: var(--btn);
+      color: var(--btn-text);
+      border-color: var(--link);
+    }
+
+    /* ── Schedule ──────────────────────────────────── */
+    .day-group {
+      margin-bottom: 10px;
+    }
+
+    .day-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--hint);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin-bottom: 5px;
+      padding-left: 2px;
+    }
+
+    .day-label.today {
+      color: var(--link);
+    }
+
+    .shift-card {
+      background: var(--sec-bg);
+      border-radius: 12px;
+      padding: 11px 13px;
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .shift-icon {
+      font-size: 22px;
+      flex-shrink: 0;
+    }
+
+    .shift-info {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .shift-label {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .shift-label.overtime  { color: var(--gold); }
+    .shift-label.tickets   { color: var(--link); }
+    .shift-label.meeting   { color: #a78bfa; }
+    .shift-label.vacation  { color: var(--green); }
+    .shift-label.sick      { color: var(--red); }
+
+    .shift-time {
+      font-size: 13px;
+      color: var(--hint);
+      margin-top: 1px;
+    }
+
+    .shift-dur {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--hint);
+      flex-shrink: 0;
+      text-align: right;
+    }
+
+    /* ── Total badge ───────────────────────────────── */
+    .total-badge {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: var(--sec-bg);
+      border-radius: 12px;
+      padding: 12px 14px;
+      margin-bottom: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--hint);
+    }
+
+    .total-badge span.val {
+      color: var(--text);
+      font-size: 16px;
+    }
+
+    /* ── Salary ────────────────────────────────────── */
+    .pay-total {
+      background: var(--btn);
+      border-radius: 14px;
+      padding: 18px;
+      margin-bottom: 10px;
+      text-align: center;
+    }
+
+    .pay-total-label {
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: rgba(255,255,255,0.65);
+      margin-bottom: 4px;
+    }
+
+    .pay-total-amount {
+      font-size: 32px;
+      font-weight: 800;
+      color: #fff;
+      letter-spacing: -0.5px;
+    }
+
+    .pay-total-sub {
+      font-size: 13px;
+      color: rgba(255,255,255,0.6);
+      margin-top: 3px;
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .stat-box {
+      background: var(--sec-bg);
+      border-radius: 12px;
+      padding: 12px 13px;
+    }
+
+    .stat-box-label {
+      font-size: 11px;
+      color: var(--hint);
+      margin-bottom: 3px;
+    }
+
+    .stat-box-val {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .stat-box-val.green  { color: var(--green); }
+    .stat-box-val.gold   { color: var(--gold); }
+    .stat-box-val.blue   { color: var(--link); }
+
+    /* ── Hours breakdown ───────────────────────────── */
+    .hours-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 0;
+      border-bottom: 1px solid rgba(255,255,255,0.05);
+    }
+
+    .hours-row:last-child {
+      border-bottom: none;
+    }
+
+    .hours-row-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      color: var(--text);
+    }
+
+    .hours-row-right {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--hint);
+    }
+
+    .hours-row-right.pay {
+      color: var(--green);
+    }
+
+    /* ── Target plan ───────────────────────────────── */
+    .target-reached {
+      background: linear-gradient(135deg, #1a3a24, #1d4d2e);
+      border: 1px solid #2d7a42;
+      border-radius: 14px;
+      padding: 16px;
+      text-align: center;
+      margin-bottom: 10px;
+    }
+
+    .target-reached-emoji { font-size: 32px; margin-bottom: 6px; }
+    .target-reached-title { font-size: 16px; font-weight: 700; color: var(--green); margin-bottom: 4px; }
+    .target-reached-sub   { font-size: 13px; color: rgba(255,255,255,0.6); }
+
+    .target-need {
+      background: var(--sec-bg);
+      border-radius: 14px;
+      padding: 14px 16px;
+      margin-bottom: 10px;
+    }
+
+    .target-need-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      margin-bottom: 10px;
+    }
+
+    .target-need-label  { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hint); }
+    .target-need-amount { font-size: 18px; font-weight: 800; color: var(--gold); }
+
+    .target-option {
+      background: var(--bg);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 6px;
+    }
+
+    .target-option-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+      margin-bottom: 4px;
+    }
+
+    .target-option-row {
+      font-size: 12px;
+      color: var(--hint);
+      margin-top: 2px;
+    }
+
+    .target-option-row b { color: var(--text); }
+
+    /* ── Salary edit form ──────────────────────────── */
+    .form-group {
+      margin-bottom: 14px;
+    }
+
+    .form-label {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--hint);
+      margin-bottom: 6px;
+      display: block;
+    }
+
+    input[type="number"] {
+      width: 100%;
+      background: var(--bg);
+      border: 1.5px solid rgba(255,255,255,0.1);
+      color: var(--text);
+      padding: 12px 14px;
+      border-radius: 10px;
+      font-size: 17px;
+      font-weight: 600;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+
+    input[type="number"]:focus {
+      border-color: var(--link);
+    }
+
+    .save-btn {
+      width: 100%;
+      background: var(--btn);
+      color: var(--btn-text);
+      padding: 14px;
+      border-radius: 12px;
+      border: none;
+      font-size: 16px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: opacity 0.2s;
+      margin-top: 4px;
+    }
+
+    .save-btn:active { opacity: 0.8; }
+
+    /* ── Loading / Error states ────────────────────── */
+    .state-center {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 48px 24px;
+      gap: 12px;
+      text-align: center;
+    }
+
+    .spinner {
+      width: 36px; height: 36px;
+      border: 3px solid rgba(255,255,255,0.1);
+      border-top-color: var(--link);
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .state-icon { font-size: 40px; }
+    .state-title { font-size: 17px; font-weight: 700; color: var(--text); }
+    .state-sub   { font-size: 14px; color: var(--hint); }
+
+    .retry-btn {
+      background: var(--btn);
+      color: var(--btn-text);
+      border: none;
+      border-radius: 10px;
+      padding: 10px 24px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-top: 4px;
+    }
+
+    /* ── Empty state ───────────────────────────────── */
+    .empty-state {
+      text-align: center;
+      padding: 40px 20px;
+      color: var(--hint);
+      font-size: 14px;
+    }
+
+    .empty-state .emoji { font-size: 36px; display: block; margin-bottom: 10px; }
+
+    /* ── No salary warning ─────────────────────────── */
+    .no-salary-banner {
+      background: rgba(245, 166, 35, 0.12);
+      border: 1px solid rgba(245, 166, 35, 0.3);
+      border-radius: 12px;
+      padding: 12px 14px;
+      margin-bottom: 10px;
+      font-size: 13px;
+      color: var(--gold);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+<div id="app">
+  <!-- Content area -->
+  <div class="tab-content" id="tabContent">
+    <!-- Schedule tab -->
+    <div class="tab-pane active" id="pane-schedule">
+      <div id="schedule-content">
+        <div class="state-center"><div class="spinner"></div></div>
+      </div>
+    </div>
+
+    <!-- Salary tab -->
+    <div class="tab-pane" id="pane-salary">
+      <div id="salary-content">
+        <div class="state-center"><div class="spinner"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bottom tab bar -->
+  <div class="tab-bar" style="position:relative">
+    <div class="tab-indicator" id="tabIndicator"></div>
+    <button class="tab-btn active" id="tab-schedule" onclick="switchTab('schedule')">
+      <span class="tab-icon">📅</span>
+      <span>Розклад</span>
+    </button>
+    <button class="tab-btn" id="tab-salary" onclick="switchTab('salary')">
+      <span class="tab-icon">💵</span>
+      <span>Зарплата</span>
+    </button>
+  </div>
+</div>
+
+<script>
+// ═══════════════════════════════════════════════════════════
+// Telegram Web App init
+// ═══════════════════════════════════════════════════════════
+const tg = window.Telegram?.WebApp;
+if (tg) {
+  tg.ready();
+  tg.expand();
+  try { tg.enableClosingConfirmation(); } catch(e) {}
+}
+
+const initData = tg?.initData || '';
+const urlParams = new URLSearchParams(window.location.search);
+const currentUid = urlParams.get('uid') || '';
+const BOT_API = window.location.origin;  // same origin as the server
+
+// ═══════════════════════════════════════════════════════════
+// State
+// ═══════════════════════════════════════════════════════════
+let currentTab    = 'schedule';
+let schedPeriod   = 'week';
+let salaryPeriod  = 'pay_cur';
+let bonusPct      = 0;
+let userProfile   = null;   // fetched from /api/me
+let salaryLoaded  = false;
+let schedLoaded   = false;
+let editingForm   = false;
+
+// ═══════════════════════════════════════════════════════════
+// Tab switching
+// ═══════════════════════════════════════════════════════════
+function switchTab(tab) {
+  currentTab = tab;
+  document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+
+  document.getElementById(`pane-${tab}`).classList.add('active');
+  document.getElementById(`tab-${tab}`).classList.add('active');
+
+  // indicator position
+  const btn = document.getElementById(`tab-${tab}`);
+  const bar = document.querySelector('.tab-bar');
+  const ind = document.getElementById('tabIndicator');
+  const bRect = btn.getBoundingClientRect();
+  const barRect = bar.getBoundingClientRect();
+  ind.style.left  = (bRect.left - barRect.left) + 'px';
+  ind.style.width = bRect.width + 'px';
+
+  if (tab === 'salary' && !salaryLoaded) loadSalary();
+  if (tab === 'schedule' && !schedLoaded) loadSchedule();
+}
+
+// ═══════════════════════════════════════════════════════════
+// API helper
+// ═══════════════════════════════════════════════════════════
+async function apiFetch(path, opts = {}) {
+  // Append ?uid= if present
+  let url = BOT_API + path;
+  if (currentUid && !url.includes('uid=')) {
+    url += (url.includes('?') ? '&' : '?') + 'uid=' + encodeURIComponent(currentUid);
+  }
+
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Telegram-Init-Data': initData,
+    'X-Telegram-User-Id': currentUid,
+    ...(opts.headers || {}),
+  };
+  const resp = await fetch(url, { ...opts, headers });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ error: resp.statusText }));
+    throw new Error(err.error || `HTTP ${resp.status}`);
+  }
+  return resp.json();
+}
+
+// ═══════════════════════════════════════════════════════════
+// User profile
+// ═══════════════════════════════════════════════════════════
+async function loadProfile() {
+  try {
+    userProfile = await apiFetch('/api/me');
+    bonusPct = userProfile.bonus_pct || 0;
+  } catch(e) {
+    userProfile = null;
+  }
+}
+
+// ═══════════════════════════════════════════════════════════
+// Schedule tab
+// ═══════════════════════════════════════════════════════════
+const PERIOD_LABELS = {
+  today:    'Сьогодні',
+  week:     'Тиждень',
+  month:    'Місяць',
+  pay_cur:  '💵 Зп-Period',
+  pay_prev: '📁 Минулий',
+};
+
+async function loadSchedule() {
+  const el = document.getElementById('schedule-content');
+  el.innerHTML = renderLoading();
+
+  try {
+    const data = await apiFetch(`/api/schedule?period=${schedPeriod}`);
+    schedLoaded = true;
+    el.innerHTML = renderSchedule(data);
+  } catch(e) {
+    schedLoaded = false;
+    el.innerHTML = renderError(e.message, 'loadSchedule()');
+  }
+}
+
+function renderSchedule(data) {
+  const pills = ['today','week','month','pay_cur','pay_prev'].map(p => {
+    const labels = { today:'Сьогодні', week:'Тиждень', month:'Місяць', pay_cur:'Поточний зп', pay_prev:'Минулий зп' };
+    return `<div class="pill ${p===schedPeriod?'active':''}" onclick="setSchedPeriod('${p}')">${labels[p]}</div>`;
+  }).join('');
+
+  let html = `
+    <div style="margin-bottom:10px">
+      <div class="pill-row" style="flex-wrap:wrap; gap:6px">
+        <div class="pill ${schedPeriod==='today'?'active':''}" onclick="setSchedPeriod('today')">Сьогодні</div>
+        <div class="pill ${schedPeriod==='week'?'active':''}" onclick="setSchedPeriod('week')">Тиждень</div>
+        <div class="pill ${schedPeriod==='month'?'active':''}" onclick="setSchedPeriod('month')">Місяць</div>
+      </div>
+      <div class="pill-row" style="flex-wrap:wrap; gap:6px">
+        <div class="pill ${schedPeriod==='pay_cur'?'active':''}" onclick="setSchedPeriod('pay_cur')">💵 Зп поточний</div>
+        <div class="pill ${schedPeriod==='pay_prev'?'active':''}" onclick="setSchedPeriod('pay_prev')">📁 Зп минулий</div>
+      </div>
+    </div>
+  `;
+
+  if (!data.shifts || data.shifts.length === 0) {
+    html += `<div class="empty-state"><span class="emoji">📭</span>У цьому періоді змін немає</div>`;
+    return html;
+  }
+
+  // Group by date
+  const groups = {};
+  for (const s of data.shifts) {
+    if (!groups[s.date]) groups[s.date] = [];
+    groups[s.date].push(s);
+  }
+
+  for (const [date, shifts] of Object.entries(groups)) {
+    const first = shifts[0];
+    const dayClass = first.is_today ? ' today' : '';
+    html += `<div class="day-group">`;
+    html += `<div class="day-label${dayClass}">${first.date_label}${first.is_today ? ' · Сьогодні' : ''}</div>`;
+
+    for (const s of shifts) {
+      const cat = s.category;
+      const labelClass = ['overtime','tickets','meeting','vacation','sick'].includes(cat) ? ` ${cat}` : '';
+      html += `
+        <div class="shift-card">
+          <div class="shift-icon">${s.icon}</div>
+          <div class="shift-info">
+            <div class="shift-label${labelClass}">${s.label}</div>
+            <div class="shift-time">${s.start_time} – ${s.end_time}</div>
+          </div>
+          <div class="shift-dur">${s.duration_label}</div>
+        </div>`;
+    }
+    html += `</div>`;
+  }
+
+  html += `
+    <div class="total-badge">
+      <span>Усього змін</span>
+      <span class="val">${data.total_shifts}</span>
+    </div>`;
+
+  return html;
+}
+
+function setSchedPeriod(p) {
+  schedPeriod = p;
+  schedLoaded = false;
+  loadSchedule();
+}
+
+// ═══════════════════════════════════════════════════════════
+// Salary tab
+// ═══════════════════════════════════════════════════════════
+async function loadSalary() {
+  const el = document.getElementById('salary-content');
+  el.innerHTML = renderLoading();
+
+  try {
+    const data = await apiFetch(`/api/salary?period=${salaryPeriod}&bonus=${bonusPct}`);
+    salaryLoaded = true;
+    el.innerHTML = renderSalary(data);
+  } catch(e) {
+    salaryLoaded = false;
+    el.innerHTML = renderError(e.message, 'loadSalary()');
+  }
+}
+
+function renderSalary(data) {
+  const curr = data.currency;
+  const fmt = (n) => n.toLocaleString('uk-UA', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmt3 = (n) => n.toLocaleString('uk-UA', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+  const fmtH = (h) => h === 0 ? '0 год' : (Number.isInteger(h) ? `${h} год` : `${h.toFixed(1)} год`);
+
+  let html = '';
+
+  // Period pills
+  html += `
+    <div class="pill-row" style="margin-bottom:10px">
+      <div class="pill ${salaryPeriod==='pay_cur'?'active':''}"
+           onclick="setSalaryPeriod('pay_cur')">💵 Поточний</div>
+      <div class="pill ${salaryPeriod==='pay_prev'?'active':''}"
+           onclick="setSalaryPeriod('pay_prev')">📁 Минулий</div>
+    </div>`;
+
+  // No salary banner
+  if (!data.base_salary || data.base_salary <= 0) {
+    html += `
+      <div class="no-salary-banner">
+        ⚠️ Вкажіть вашу ставку нижче для фінансового розрахунку
+      </div>`;
+  }
+
+  // Total amount card
+  if (data.base_salary > 0) {
+    const periodLabel = data.period === 'pay_prev' ? 'Минулий зп-період' : 'Поточний зп-період';
+    html += `
+      <div class="pay-total">
+        <div class="pay-total-label">💵 Разом до виплати</div>
+        <div class="pay-total-amount">${fmt(data.total_pay)} ${curr}</div>
+        <div class="pay-total-sub">${data.period_label} · Бонус ${data.bonus_pct}%</div>
+      </div>`;
+
+    // Stats grid
+    html += `<div class="stats-grid">`;
+    html += `<div class="stat-box">
+      <div class="stat-box-label">Погодинна ставка</div>
+      <div class="stat-box-val">${fmt3(data.hourly_rate)} ${curr}/год</div>
+    </div>`;
+    html += `<div class="stat-box">
+      <div class="stat-box-label">Бонус за місяць</div>
+      <div class="stat-box-val green">+${fmt(data.bonus_amount)} ${curr}</div>
+    </div>`;
+    html += `<div class="stat-box">
+      <div class="stat-box-label">Оплата за роботу</div>
+      <div class="stat-box-val blue">${fmt(data.work_pay)} ${curr}</div>
+    </div>`;
+    html += `<div class="stat-box">
+      <div class="stat-box-label">Відпрацьовано (реально)</div>
+      <div class="stat-box-val">${fmtH(data.stats.actual_worked)}</div>
+    </div>`;
+    html += `</div>`;
+  }
+
+  // Bonus pills
+  html += `
+    <div class="card" style="margin-bottom:10px">
+      <div class="card-title">Бонусна категорія</div>
+      <div class="pill-row">
+        <div class="pill ${bonusPct===0?'active':''}"  onclick="setBonusPct(0)">0% без бонусу</div>
+        <div class="pill ${bonusPct===10?'active':''}" onclick="setBonusPct(10)">10% бонус</div>
+        <div class="pill ${bonusPct===20?'active':''}" onclick="setBonusPct(20)">20% бонус</div>
+      </div>
+    </div>`;
+
+  // Hours breakdown
+  const s = data.stats;
+  html += `<div class="card" style="margin-bottom:10px">
+    <div class="card-title">Розбивка годин</div>`;
+
+  const rows = [
+    ['📅', 'Основні зміни (1.0×)', s.reg_h, null],
+    ['💰', 'Нічні допки (1.5×)', s.ot_h, s.ot_h * 1.5],
+    ['🎫', 'Тікетні допки (1.0×)', s.tick_h, null],
+    ['👥', 'Мітинги (1.0×)', s.meet_h, null],
+    ['🏖', 'Відпустка', s.vac_h, null],
+    ['🏥', 'Лікарняний', s.sick_h, null],
+    ['⏳', 'Без оплати', s.unpaid_h, null],
+  ].filter(([,,h]) => h > 0);
+
+  if (rows.length === 0) {
+    html += `<div style="text-align:center; color: var(--hint); font-size:13px; padding: 8px 0">Змін ще немає</div>`;
+  } else {
+    for (const [icon, label, h, paidH] of rows) {
+      const rightVal = paidH ? `→ ${fmtH(paidH)} оплач.` : fmtH(h);
+      const rightClass = paidH ? ' pay' : '';
+      html += `<div class="hours-row">
+        <div class="hours-row-left">${icon} ${label}</div>
+        <div class="hours-row-right${rightClass}">${fmtH(h)}${paidH ? `<br><small style="color:var(--gold)">${fmtH(paidH)} до оплати</small>` : ''}</div>
+      </div>`;
+    }
+    html += `<div class="hours-row" style="font-weight:700">
+      <div class="hours-row-left">⏱ Разом оплачуваних</div>
+      <div class="hours-row-right" style="color:var(--text)">${fmtH(s.paid_hours)}</div>
+    </div>`;
+  }
+
+  html += `</div>`;
+
+  // Target plan
+  if (data.target_plan && data.base_salary > 0) {
+    const tp = data.target_plan;
+    if (tp.reached) {
+      html += `
+        <div class="target-reached">
+          <div class="target-reached-emoji">🎉</div>
+          <div class="target-reached-title">Ціль досягнута!</div>
+          <div class="target-reached-sub">
+            Ціль: ${fmt(tp.target)} ${curr}<br>
+            Перевищення: +${fmt(tp.surplus)} ${curr}
+          </div>
+        </div>`;
+    } else {
+      html += `
+        <div class="target-need">
+          <div class="target-need-header">
+            <div>
+              <div class="target-need-label">🎯 До цілі залишилось</div>
+              <div class="target-need-amount">${fmt(tp.remaining)} ${curr}</div>
+            </div>
+            <div style="text-align:right; font-size:12px; color:var(--hint)">
+              Ціль: ${fmt(tp.target)} ${curr}<br>
+              Вже: ${fmt(tp.current_earned)} ${curr}
+            </div>
+          </div>
+          <div class="target-option">
+            <div class="target-option-title">💰 Нічні допки 1.5×</div>
+            <div class="target-option-row">Ставка: <b>${fmt3(tp.hourly_rate * 1.5)} ${curr}/год</b></div>
+            <div class="target-option-row">Потрібно: <b>≈${tp.ot_shifts_8h} змін по 8 год</b> або <b>${tp.ot_shifts_4h} × 4 год</b></div>
+          </div>
+          <div class="target-option">
+            <div class="target-option-title">🎫 Тікетні допки 1.0×</div>
+            <div class="target-option-row">Ставка: <b>${fmt3(tp.hourly_rate)} ${curr}/год</b></div>
+            <div class="target-option-row">Потрібно: <b>≈${tp.ticket_shifts_8h} змін по 8 год</b> або <b>${tp.ticket_shifts_4h} × 4 год</b></div>
+          </div>
+        </div>`;
+    }
+  }
+
+  // Salary settings form
+  html += renderSalaryForm(data);
+
+  return html;
+}
+
+function renderSalaryForm(data) {
+  const curr = data.currency || '$';
+  const base = (data.base_salary && Number(data.base_salary) > 0) ? data.base_salary : '';
+  const target = (data.target_salary && Number(data.target_salary) > 0) ? data.target_salary : '';
+
+  return `
+    <div class="card">
+      <div class="card-title">⚙️ Налаштування</div>
+      <div class="form-group">
+        <label class="form-label">Базова ставка (за 144 год)</label>
+        <input type="number" id="inp-base" value="${base}" placeholder="Введіть вашу ставку" step="10" min="0" inputmode="decimal">
+      </div>
+      <div class="form-group">
+        <label class="form-label">Валюта</label>
+        <div class="pill-row">
+          <div class="pill ${curr==='$'?'active':''}"   onclick="setCurr('$', this)">$ Долар</div>
+          <div class="pill ${curr==='грн'?'active':''}" onclick="setCurr('грн', this)">₴ Гривня</div>
+          <div class="pill ${curr==='€'?'active':''}"   onclick="setCurr('€', this)">€ Євро</div>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">🎯 Бажана сума (мета)</label>
+        <input type="number" id="inp-target" value="${target}" placeholder="Введіть бажану суму" step="50" min="0" inputmode="decimal">
+      </div>
+      <button class="save-btn" onclick="saveSalary()">💾 Зберегти ставку</button>
+    </div>`;
+}
+
+let selectedCurr = null;
+
+function setCurr(c, el) {
+  selectedCurr = c;
+  el.closest('.pill-row').querySelectorAll('.pill').forEach(p => p.classList.remove('active'));
+  el.classList.add('active');
+}
+
+async function saveSalary() {
+  const base = parseFloat(document.getElementById('inp-base')?.value) || 0;
+  const target = parseFloat(document.getElementById('inp-target')?.value) || 0;
+
+  if (base <= 0) {
+    tg?.showAlert('Будь ласка, вкажіть базову ставку.');
+    return;
+  }
+
+  // Determine currency from active pill in form
+  const activeCurrPill = document.querySelector('#salary-content .pill-row .pill.active');
+  const curr = selectedCurr || (userProfile?.currency || '$');
+
+  try {
+    const result = await apiFetch('/api/save_salary', {
+      method: 'POST',
+      body: JSON.stringify({ base_salary: base, currency: curr, target_salary: target, bonus_pct: bonusPct }),
+    });
+
+    if (userProfile) {
+      userProfile.base_salary = result.base_salary;
+      userProfile.currency = result.currency;
+      userProfile.hourly_rate = result.hourly_rate;
+      userProfile.target_salary = result.target_salary;
+      userProfile.bonus_pct = result.bonus_pct;
+      bonusPct = result.bonus_pct;
+    }
+
+    salaryLoaded = false;
+    await loadSalary();
+    tg?.showAlert('✅ Ставку збережено!');
+  } catch(e) {
+    tg?.showAlert(`Помилка збереження: ${e.message}`);
+  }
+}
+
+function setSalaryPeriod(p) {
+  salaryPeriod = p;
+  salaryLoaded = false;
+  loadSalary();
+}
+
+function setBonusPct(pct) {
+  bonusPct = pct;
+  if (userProfile) userProfile.bonus_pct = pct;
+  salaryLoaded = false;
+  loadSalary();
+}
+
+// ═══════════════════════════════════════════════════════════
+// Helper renderers
+// ═══════════════════════════════════════════════════════════
+function renderLoading() {
+  return `<div class="state-center"><div class="spinner"></div><div style="color:var(--hint);font-size:14px">Завантаження...</div></div>`;
+}
+
+function renderError(msg, retryFn) {
+  return `
+    <div class="state-center">
+      <div class="state-icon">⚠️</div>
+      <div class="state-title">Помилка</div>
+      <div class="state-sub">${msg}</div>
+      <button class="retry-btn" onclick="${retryFn}">Повторити</button>
+    </div>`;
+}
+
+// ═══════════════════════════════════════════════════════════
+// Init
+// ═══════════════════════════════════════════════════════════
+(async () => {
+  await loadProfile();
+  if (userProfile) bonusPct = userProfile.bonus_pct || 0;
+  loadSchedule();
+
+  // set initial indicator
+  setTimeout(() => switchTab('schedule'), 50);
+})();
+</script>
+</body>
+</html>

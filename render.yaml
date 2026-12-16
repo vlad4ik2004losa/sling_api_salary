@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: sling-telegram-bot
+    env: docker
+    plan: free
+    region: frankfurt
+    envVars:
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: SLING_ORG_ID
+        value: "896606"
+      - key: SLING_USER_ID
+        value: "28203851"
+      - key: SLING_TOKEN
+        sync: false
+      - key: SLING_USER_EMAIL
+        sync: false
+      - key: SLING_USER_PASSWORD
+        sync: false
+      - key: TIMEZONE
+        value: "Europe/Kyiv"
+      - key: SCHEDULE_DAYS_AHEAD
+        value: "42"
+      - key: HEADLESS
+        value: "true"
+      - key: WEBAPP_URL
+        sync: false
